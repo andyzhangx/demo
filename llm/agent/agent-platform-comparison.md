@@ -1,6 +1,8 @@
-# Agent Substrate：架构、适用场景、选型指南及 OpenSandbox 对比
+# Agent 平台对比：Agent Substrate、OpenSandbox 与 CetiRun
 
-> 本文介绍 [agent-substrate/substrate](https://github.com/agent-substrate/substrate)。项目事实依据为文末所列上游文档，选型建议和容量示例是本文的工程分析，不是项目的性能承诺。本文未进行实际部署或性能测试。上游能力仍在演进，部署前应核对所选版本的 API、安全状态和运行时兼容性。
+> 本文从 [Agent Substrate](https://github.com/agent-substrate/substrate) 的架构与选型出发，比较 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) 和 [CetiRun](https://github.com/Azure/cetirun) 的产品层次、运行机制、安全边界与适用场景。项目事实依据为文末固定版本的上游文档；选型建议和容量示例是工程分析，不是项目的性能承诺。本文未进行实际部署或性能测试。部署前应核对所选版本的实际支持范围。
+
+**阅读路线：** 第一至九章介绍 Substrate 及其选型；第十至十一章比较 OpenSandbox；第十二章比较 CetiRun；第十三章给出三方最终判断。企业 Agent 托管、可编程沙箱和有状态执行基础设施不是同一层问题。
 
 **一句话概括：Agent Substrate 是运行在 Kubernetes 上的、有状态 Agent 沙箱运行平台。它希望用少量预热好的计算资源，承载大量“大部分时间不活跃、需要隔离、又希望保留执行状态”的 Agent。**
 
@@ -767,7 +769,7 @@ OpenSandbox 提供了更现成的自动化入口，但正确的业务休眠语�
 
 不能把“几十毫秒 API ack”与“几百毫秒恢复到可用”直接相比，得出数倍性能差距。缺少同条件实测时，只能判断架构适配性，不能宣布性能胜负。
 
-## 十一、最终判断：应该选择哪一个？
+## 十一、Substrate 与 OpenSandbox 的选型总结
 
 两者不是“高级版与简化版”的关系。OpenSandbox 的优势更偏开发者接口、工具集成和后端选择；Substrate 更偏围绕有状态 Actor 建立统一运行基础设施。随着 Fast Sandbox 接入，两者在高密度、有状态 microVM 生命周期领域已经明显重叠。
 
@@ -891,9 +893,273 @@ Substrate 的安全模型更集中，但仍需核对实现状态；OpenSandbox �
 
 **一句话总结：想优先解决“应用如何方便地使用沙箱”，从 OpenSandbox 开始看；想优先解决“大量有状态 Actor 如何统一运行和管理”，从 Substrate 开始看；进入高密度、有状态 microVM 场景后，把 Substrate 与 OpenSandbox + Fast Sandbox 放在同等条件下验证，再做决定。**
 
+## 十二、CetiRun 与前两个项目有什么不同？
+
+[Azure/cetirun](https://github.com/Azure/cetirun) 更接近“给企业员工直接使用的 Agent 托管与治理平台”，而不是单纯的沙箱运行平台。
+
+- **Agent Substrate**：如何运行、隔离、休眠和恢复大量有状态 Actor？
+- **OpenSandbox**：如何通过统一 API，让应用使用命令、代码、文件和终端等沙箱能力？
+- **CetiRun**：如何让企业员工拥有自己的 Agent，并集中管理登录、模型、预算、技能、外部账户和运行环境？
+
+三者不是一条已经接通的上下游产品链。参考版本的 CetiRun 架构描述的是自己的 Kubernetes Operator、Agent Helm chart 和 Kata/容器运行路径，不能理解为它默认建立在 Substrate 或 OpenSandbox 上。
+
+本节依据文末固定提交对应的 CetiRun 文档。项目命名、CRD 字段和 roadmap 不能替代对实际支持范围的检查；本文没有进行部署或性能实测。
+
+### 12.1 产品层次：执行基础设施、沙箱服务与员工 Agent 平台
+
+```text
+Agent Substrate
+  大量逻辑 Actor
+    → 身份、路由、调度、休眠、恢复
+    → 预热 Worker
+    → gVisor / microVM
+
+OpenSandbox
+  应用 / Agent 框架
+    → SDK / API
+    → 命令、文件、代码解释器、终端
+    → Docker / Kubernetes / Fast Sandbox
+
+CetiRun
+  员工登录 Portal
+    → 创建自己的 Hermes / OpenClaw / 获准 Custom Agent
+    → 模型、预算、技能、外部连接、HOME 和访问控制
+    → Operator + Kubernetes + 隔离运行环境
+```
+
+CetiRun 用户不一定需要编写 SDK 调用，就能创建、访问和管理自己的 Agent。它不只是“给沙箱加一个网页”，而是把 Agent 应用、企业身份与平台治理组合起来。
+
+### 12.2 三方能力对照
+
+| 维度 | Agent Substrate | OpenSandbox | CetiRun |
+| --- | --- | --- | --- |
+| 核心对象 | Actor | Sandbox | Agent、Team、AgentPolicy、Sandbox |
+| 主要服务对象 | 平台工程师 | 应用与 Agent 开发者 | 企业员工、平台管理员 |
+| 核心目标 | 有状态实例隔离与资源复用 | 统一沙箱操作接口 | 多用户 Agent 托管与治理 |
+| 完整 Agent 应用 | 用户提供工作负载 | 用户提供应用或工具镜像 | 支持 Hermes、OpenClaw、获准 Custom |
+| 员工自助 Portal | 不是主要产品抽象 | 主要强调 SDK/API | 核心组成部分 |
+| 企业登录 | 需要上层接入 | 结合部署与应用接入 | 集成 Microsoft Entra ID |
+| 模型和预算 | 不是主要产品范围 | 不是主要产品范围 | AI Gateway、每 Agent key、模型和预算管理 |
+| 技能管理 | 应用或平台集成 | 应用集成 | Team skills、可选 Skill Marketplace |
+| 外部账户 | 受控网络与凭证机制 | Credential Vault 等 | Identity Broker + Connections MCP |
+| 计算模式 | 多 Actor 复用 Worker | 依后端，容器或 microVM 池 | 每 Agent 管理独立工作负载和 HOME |
+| 状态恢复重点 | 卷、文件系统、内存快照 | 依后端，Fast Sandbox 支持内存 checkpoint | 持久 HOME 和应用自行保存的状态 |
+| 部署取向 | Kubernetes | Docker 到 Kubernetes 多路径 | 当前重点为 AKS 和 Azure 服务 |
+
+CetiRun 的 `Sandbox` CRD 是自己的运行配置对象，用于描述隔离类型、CPU、内存和 HOME 存储等约束。它不是 OpenSandbox 服务，也不是 Substrate 的 Actor。三个项目都出现 Sandbox 这个词，不代表资源模型兼容。
+
+### 12.3 CetiRun 的暂停恢复不等于进程内存快照
+
+当前用户文档描述的生命周期是：
+
+```text
+Suspend Agent
+    ↓
+停止 Agent，保留持久 HOME 和 AI Gateway key
+    ↓
+Resume Agent
+    ↓
+重新启动工作负载
+    ↓
+从 HOME 和其它持久存储恢复应用状态
+```
+
+保留的是 HOME 中的文件、已落盘配置、Agent 写入存储的会话和记忆等，不是任意运行中的进程状态。
+
+| 行为 | CetiRun | Substrate / OpenSandbox Fast Sandbox |
+| --- | --- | --- |
+| 保留工作目录 | 持久 HOME | 对应卷、文件系统或快照机制 |
+| 保留 Agent 应用记忆 | 应用写入 HOME 等存储的记录 | 应用持久化或对应快照 |
+| 保留 Python 变量等进程内存 | 当前生命周期文档没有该保证 | 在支持的运行时与配置下提供 |
+| 恢复方式 | 重新启动工作负载 | 可能从进程或 VM checkpoint 恢复 |
+| 主要场景 | 员工重新打开自己的 Agent | 继续复杂执行环境，减少重新初始化 |
+
+**CetiRun 的 Agent memory 与 Substrate 的 `MEMORY` snapshot 不是同一概念。** “保留记忆”不能推导出保留内存、子进程、连接和中间计算状态。
+
+文档还明确说明：暂停会移除 Agent 的 GitHub Copilot 登录，恢复后需要重新登录。暂停要求 HOME 使用适当的持久存储；停止工作负载也不保证云节点立即缩容或停止计费。
+
+如果只要求下午回来还能看到上午的文件和对话，CetiRun 的持久化模型可能足够。如果必须保留大型内存对象或运行中的分析环境，应另行评估真正的 checkpoint 能力。
+
+### 12.4 CetiRun 增加的是企业使用 Agent 所需的上层能力
+
+#### 登录和 Agent 所有权
+
+Entra ID 与入口网关共同处理员工登录和 Agent 所有权检查，保护 Agent UI、Chat、Terminal 和 Desktop 等入口。
+
+这解决“员工 A 能否进入员工 B 的 Agent”，与底层沙箱防止进程逃逸不同。Actor 身份或沙箱 API token 不能自动替代企业员工到 Agent 的授权体系。入口控制还依赖文档要求的身份唯一性、代理配置和受保护的内部接口。
+
+#### 模型访问和预算
+
+基于 LiteLLM 的 AI Gateway 为 Agent 配置独立 virtual key，管理模型访问、预算以及在对应策略下的速率限制等。
+
+这解决“谁可以用哪些模型、费用归到哪里、可以花多少钱”。安全代理模型凭证不等于完整模型治理产品；标准 Agent 与策略管理的 Agent 也不能混为一谈，见 12.7。
+
+#### Agent 类型、镜像和技能
+
+CetiRun 支持 Hermes、OpenClaw 与 Custom 类型，以及 Team skills 和可选 Skill Marketplace。
+
+Custom 不等于任意上传镜像即可运行：管理员需要批准具体不可变镜像 digest，镜像还要满足所选执行路径的 Agent Harness 契约。schema 接受配置与获得实际运行授权是两个步骤。
+
+#### 外部账户与身份
+
+```text
+Agent → Connections MCP → Agent Identity Broker → 外部服务
+```
+
+Broker 保存连接凭证，Connections MCP 使用对应短期令牌访问用户授权的服务。平台还可配置 Microsoft Entra Agent Identity。
+
+价值在于账户授权、令牌处理和用户体验的整合，而不只是为某次 HTTP 请求增加 Header。它也不能阻止 Agent 在已获权限范围内做出错误操作。
+
+#### 运维和可观测性
+
+CetiRun 包括 Operator、Portal 管理页面、状态与事件、模型网关、日志和指标采集、Azure Data Explorer 集成、Agent chart 升级及 CetiAdmin 运维 Agent。
+
+这些能力扩大了覆盖范围，同时增加数据库、身份服务、网关、存储、网络和管理权限的运维责任。不能把它与单机 Docker 沙箱当作同等复杂度的部署。
+
+### 12.5 它不是以海量空闲实例的内存复用为核心设计
+
+Substrate 和 OpenSandbox Fast Sandbox 关注大量逻辑实例按需使用较少预热计算单元。
+
+CetiRun 当前架构更接近：
+
+```text
+一个 Agent
+    ↓
+独立 namespace
+    ↓
+对应工作负载、HOME、Secrets、路由和模型 key
+```
+
+它强调个人长期 Agent 和组织治理，不是把每个个人 Agent 自动转换为可迁移的内存快照。
+
+停止 Agent 不等于保存整个进程，也不能据此宣称已有基于内存快照的访问唤醒或高密度 Actor 复用。
+
+参考 roadmap 中的 **Shared agent pools** 是计划项，描述的是无头队列任务、可互换副本和临时 HOME，不是已经交付的“私人持久 HOME Agent 共享池”。更多自管理 Kubernetes/KVM/Firecracker 执行目标也是 roadmap 方向，不能作为当前通用后端支持来宣传。
+
+### 12.6 隔离能力必须看实际执行路径
+
+标准 Agent 默认使用 Kata 相关运行配置；策略管理的 Sandbox 有自己的隔离和执行契约。
+
+文档明确区分：
+
+- `Sandbox.spec.type` 可表达 `kata`、`gvisor`、`container`；
+- 当前 Sandbox execution 实际支持 `kata` 和 `container`；
+- `gvisor` 配置不会因此获得可运行支持，相应 Sandbox 不会 Ready；
+- `container` 共享节点内核，不等于 Kata VM 隔离。
+
+所以，CRD 接受字段值不等于后端已经实现该能力。
+
+Substrate 的强沙箱基础、OpenSandbox 的可选运行后端和 CetiRun 的 AgentPolicy/Sandbox 模型各有边界，不能因为都使用 VM 或 Sandbox 一词就认为提供相同保证。
+
+### 12.7 企业治理的现有边界
+
+这些约束直接影响选型，不能只写“支持 Team、Policy 和预算”就省略。
+
+#### Team 不是成员访问边界
+
+当前文档说明 Team 没有成员列表，登录用户可以选择任意 Team 或不选 Team。Agent Policy 只约束绑定了对应策略的 Agent。
+
+因此，不能把 Team 当作“只有特定部门员工才能得到这些权限”的授权机制。严格部门隔离、强制策略和组织级预算要求，需要额外检查入口授权与平台控制。
+
+#### 标准 Agent 不受 Team AgentPolicy 统一约束
+
+标准 Agent 不选择策略管理的 Team/Sandbox，其配置与治理路径不同。
+
+安全文档指出，标准 Agent 的网络配置允许访问公共 IPv4。如果用户自行提供其它模型服务凭证，工具可能绕过 AI Gateway 调用模型。
+
+“配置了模型网关”不等于“所有模型调用被网络强制经过网关”，更不能直接等同于全组织不可绕过的消费上限。
+
+#### Admission 与执行开关不是同一个控制
+
+参考部署文档说明 `make deploy` 安装并强制 Sandbox admission，但默认不开启 Sandbox execution。执行能力需要配置平台注册、存储和相应开关。
+
+部署了 webhook 不代表策略沙箱已能运行，也不代表所有标准 Agent 自动转为受策略治理的 Agent。
+
+#### 敏感数据保留需要单独管理
+
+安全文档警告，对话内容可能保存在 AI Gateway 数据库、容器日志和 Agent memory notes，默认不自动脱敏。
+
+上线前必须明确读取权限、数据保留、删除、备份、外部接收方与合规要求。
+
+#### CetiAdmin 是高权限信任边界
+
+参考文档中的默认 CetiAdmin 能在标准 Agent namespace 中读取 Secrets、执行 `kubectl exec` 和删除 Pod。其 owner 和配置必须严格审核，不能把“运维 Agent”视为普通低权限助手。
+
+roadmap 中“对 CetiAdmin 每次变更进行平台管理员批准”的流程仍是计划项，不能把它当作当前默认已实现的逐次人工审批。
+
+**CetiRun 提供治理机制，不等于严格企业安全要求已全部默认满足。** prompt injection、合法权限滥用、集群管理员访问和外部服务的数据使用仍需独立控制。
+
+### 12.8 可以组合，但不是现成兼容
+
+#### 方向 A：保留 Agent 托管，隔离危险工具执行
+
+```text
+员工 → CetiRun Portal + Agent
+                    ↓ 工具调用
+        OpenSandbox 或基于 Substrate 的执行服务
+                    ↓
+              运行不可信代码
+```
+
+个人 Agent 仍由 CetiRun 托管，高风险代码交给外部沙箱。需要自行适配工具接口、身份映射、文件传输、网络策略和生命周期。
+
+这是架构建议，不是本文确认的 CetiRun 内置集成。
+
+#### 方向 B：替换底层 Agent 运行后端
+
+将 CetiRun 的用户、策略与预算层接到 Substrate Actor 或 OpenSandbox Fast Sandbox，需要改造 Operator 资源模型、HOME、endpoint、入口路由、暂停恢复、凭证、策略映射、日志、终端和健康检查。
+
+不是替换一个镜像或 RuntimeClass 就能完成。特别要核对两个系统的身份、策略和凭证代理是否冲突，不能把所有上层权限直接转交给新执行环境。
+
+如果只是偶尔执行不可信代码，方向 A 通常比替换整个托管后端更容易控制范围。是否采用仍需 PoC 验证。
+
+### 12.9 场景化选择
+
+| 目标 | 优先考虑 |
+| --- | --- |
+| 员工自助创建 Hermes/OpenClaw，统一登录、模型、预算和技能 | CetiRun |
+| 给已有 Agent 增加命令、文件、代码和终端能力 | OpenSandbox |
+| 大量长期存在、可休眠恢复的有状态 Actor | Agent Substrate |
+| 高密度 microVM、内存 checkpoint 和跨节点恢复 | Substrate 与 OpenSandbox + Fast Sandbox 同条件对比 |
+| 已使用 CetiRun，仅需隔离高风险工具 | 评估工具层接入沙箱服务 |
+| 普通聊天、RAG、可信 API 调用 | 通常不需要完整执行平台 |
+| 单用户本地 Agent | 直接运行 Agent 软件可能更简单 |
+
+CetiRun 对 Azure/AKS、Entra ID、Istio、Kata、Cilium、存储与可观测性服务有较明确的技术取向。部署前应核对所选版本的 Kubernetes、节点、权限和云服务前提，而不是假设任意 Kubernetes 集群直接可用。
+
+## 十三、三方最终判断
+
+### 13.1 先确定要管理的对象
+
+- **管理执行实例的状态与资源**：优先看 Agent Substrate。
+- **给开发者提供可编程沙箱能力**：优先看 OpenSandbox。
+- **让企业员工使用自己的 Agent 并集中治理**：优先看 CetiRun。
+
+三者不是简单的三选一，但也不是默认集成的三层产品。应明确哪一个负责用户入口、执行状态、安全策略和生命周期，避免同时存在互相争用的控制器或重复的凭证与网络代理。
+
+### 13.2 三个不能混淆的边界
+
+1. **持久 HOME 不等于内存 checkpoint。** 能恢复文件和对话，不代表恢复变量、进程和连接。
+2. **组织治理不等于沙箱隔离。** 企业登录、模型预算与防止容器逃逸解决不同问题；任何一层都不能替代其它层。
+3. **可设计组合不等于开箱即用集成。** 架构建议必须通过接口、身份、数据和故障恢复验证。
+
+另外，共享池 roadmap、schema 中的运行时选项和已经稳定可用的后端必须分开描述。
+
+### 13.3 以相同需求进行验收
+
+企业员工平台重点验证登录与所有权、强制策略边界、模型与预算可绕过性、数据保留和高权限管理员控制。
+
+沙箱 API 平台重点验证 SDK/工具接口、镜像与协议兼容性、执行隔离和应用集成成本。
+
+有状态执行基础设施重点验证快照正确性、持久化完成点、恢复降级、跨节点故障、容量复用和端到端尾延迟。
+
+组合方案则必须额外验证身份映射、文件与秘密流向、重复重试的副作用，以及谁最终负责暂停、恢复和删除。
+
+**如果目标是“企业内部 Agent 服务”，CetiRun 更接近交付给员工的产品形态；如果目标是“通用沙箱或高密度有状态运行平台”，Substrate 和 OpenSandbox 更接近应当评估的基础设施。最终选型仍应以实际需求、安全与状态契约，以及可验证的工程收益为准。**
+
 ## 参考资料
 
-本文技术描述参考以下上游资料；为便于复核，文档链接固定到调研时的提交：Agent Substrate `081ef6dc657e0bc0307367c0fd84080438e730d8`，OpenSandbox `4d808c9802f0e8e6aac091da5158467fd5c49b3d`。这些是主分支调研快照，不等于某个发布版本的统一功能承诺。部署时请另外核对所选版本，避免把历史文档当作最新能力清单。
+本文技术描述参考以下上游资料；为便于复核，文档链接固定到调研时的提交：Agent Substrate `081ef6dc657e0bc0307367c0fd84080438e730d8`，OpenSandbox `4d808c9802f0e8e6aac091da5158467fd5c49b3d`，CetiRun `f5aa2f58631181653e265702fb99f3a925550c3b`。这些是主分支调研快照，不等于某个发布版本的统一功能承诺。部署时请另外核对所选版本，避免把历史文档当作最新能力清单。
 
 1. [项目 README](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/README.md)
 2. [Architecture：组件、调度与生命周期](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/docs/concepts/architecture.md)
@@ -909,3 +1175,11 @@ Substrate 的安全模型更集中，但仍需核对实现状态；OpenSandbox �
 12. [Credential Vault：凭证注入与恢复约束](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/guides/credential-vault.md)
 13. [Secure Container Runtime：隔离后端](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/guides/secure-container.md)
 14. [Kubernetes Deployment：部署、认证与组件限制](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/deployment/index.md)
+15. [CetiRun Overview：企业 Agent 平台能力](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/overview/_index.md)
+16. [CetiRun Architecture：组件与资源模型](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/concepts/architecture.md)
+17. [CetiRun Glossary：Sandbox、Team 与隔离类型](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/concepts/glossary.md)
+18. [CetiRun Agent Lifecycle：暂停与 HOME 保留](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/guides/lifecycle.md)
+19. [CetiRun Policy-bound Teams：策略范围与执行前提](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/operations/policy-teams.md)
+20. [CetiRun Security：身份、数据和运维权限边界](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/security/_index.md)
+21. [CetiRun Roadmap：计划而非已交付能力](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/overview/roadmap.md)
+22. [CetiRun Agent Harness：Custom 镜像与运行契约](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/reference/agent-harness.md)
