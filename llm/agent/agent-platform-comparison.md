@@ -1,8 +1,8 @@
-# Agent 平台对比：Agent Substrate、OpenSandbox 与 CetiRun
+# Agent 平台对比：Substrate、OpenSandbox、CetiRun 与 SIG Apps Agent Sandbox
 
-> 本文从 [Agent Substrate](https://github.com/agent-substrate/substrate) 的架构与选型出发，比较 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) 和 [CetiRun](https://github.com/Azure/cetirun) 的产品层次、运行机制、安全边界与适用场景。项目事实依据为文末固定版本的上游文档；选型建议和容量示例是工程分析，不是项目的性能承诺。本文未进行实际部署或性能测试。部署前应核对所选版本的实际支持范围。
+> 本文从 [Agent Substrate](https://github.com/agent-substrate/substrate) 的架构与选型出发，比较 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox)、[CetiRun](https://github.com/Azure/cetirun) 和 [SIG Apps Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) 的产品层次、运行机制、安全边界与适用场景。项目事实依据为文末固定版本的上游文档；选型建议和容量示例是工程分析，不是项目的性能承诺。本文未进行实际部署或性能测试。部署前应核对所选版本的实际支持范围。
 
-**阅读路线：** 第一至九章介绍 Substrate 及其选型；第十至十一章比较 OpenSandbox；第十二章比较 CetiRun；第十三章给出三方最终判断。企业 Agent 托管、可编程沙箱和有状态执行基础设施不是同一层问题。
+**阅读路线：** 第一至九章介绍 Substrate 及其选型；第十至十一章比较 OpenSandbox；第十二章比较 CetiRun；第十三章给出三方判断；第十四章介绍 SIG Apps Agent Sandbox 的架构与实际集成；第十五章给出完整四方对照和选型指南。企业 Agent 托管、可编程沙箱、Kubernetes 工作负载 API 和有状态执行基础设施不是同一层问题。
 
 **一句话概括：Agent Substrate 是运行在 Kubernetes 上的、有状态 Agent 沙箱运行平台。它希望用少量预热好的计算资源，承载大量“大部分时间不活跃、需要隔离、又希望保留执行状态”的 Agent。**
 
@@ -1157,9 +1157,354 @@ CetiRun 对 Azure/AKS、Entra ID、Istio、Kata、Cilium、存储与可观测性
 
 **如果目标是“企业内部 Agent 服务”，CetiRun 更接近交付给员工的产品形态；如果目标是“通用沙箱或高密度有状态运行平台”，Substrate 和 OpenSandbox 更接近应当评估的基础设施。最终选型仍应以实际需求、安全与状态契约，以及可验证的工程收益为准。**
 
+## 十四、Kubernetes SIG Apps Agent Sandbox 的架构与关联
+
+[kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) 是 Kubernetes SIG Apps 社区维护的沙箱编排项目。它通过 CRD 和 Controller 管理单实例、有状态、可隔离的执行环境。
+
+它不是会规划任务的 AI Agent，也不自行实现 gVisor/Kata 等底层隔离运行时，而是把“一个沙箱执行环境”变成 Kubernetes 可以声明、管理、预热和回收的资源。
+
+**与前三个项目最明确的关联是：OpenSandbox 已提供其实际后端集成。** 不能因为 Substrate 或 CetiRun 也使用 Sandbox 概念，就认定它们依赖此项目或可以直接互换资源。
+
+以下事实对应文末固定提交；参考代码采用 `agents.x-k8s.io/v1beta1`。API、默认值和 roadmap 均应与实际部署版本一起核对。
+
+### 14.1 为什么已有 Pod，还需要 Sandbox？
+
+独立执行环境通常不只有一个 Pod，还需要稳定资源身份、持久目录、访问入口、到期回收、暂停保留数据、模板、安全默认值和预热分配。
+
+```text
+原生资源拼装：
+Pod + PVC + Service + RuntimeClass + NetworkPolicy + 自建生命周期管理
+
+Agent Sandbox：
+Sandbox CRD → Controller → Pod + 持久卷 + 可选 Service + 生命周期管理
+```
+
+Deployment 侧重可替换副本，StatefulSet 侧重带稳定编号的一组实例，Sandbox 则侧重独立执行环境及其申请、预热和生命周期。它也可承载开发、代码解释器、构建等非 AI 专属场景。
+
+### 14.2 核心架构与五类组件
+
+```text
+用户 / 应用 / SDK
+        ├─ 直接创建 Sandbox
+        └─ 创建 SandboxClaim
+                     ↓
+          SandboxTemplate + SandboxWarmPool
+                     ↓
+          Agent Sandbox Controller
+                     ↓
+          Kubernetes API / Scheduler
+                     ↓
+          Pod + PVC + 可选 Service
+           ↓
+      RuntimeClass → gVisor / Kata / 配置的运行时
+
+数据访问：客户端 → Ingress/Gateway → 可选 Sandbox Router → Sandbox Pod
+```
+
+#### Sandbox：执行环境资源
+
+核心资源包含 `podTemplate`、持久卷模板、可选 Service、运行状态意图和到期策略。Controller 管理实际 Pod 与关联资源。
+
+稳定资源名、UID、标签和服务入口有助于定位实例，但不等于 Substrate 的密码学 Actor 身份，也不构成用户授权。
+
+#### SandboxTemplate：复用环境配置
+
+模板定义镜像、资源、运行时、卷和安全配置。适合标准化 Python、浏览器、构建环境，避免每个用户自行拼装 Pod。
+
+平台仍需通过 RBAC/admission 限制谁能选择、修改或绕过模板，不能把模板默认值当成不可绕过的安全控制。
+
+#### SandboxWarmPool：预热池
+
+提前准备可分配的 Sandbox/Pod，把调度、镜像准备和初始化成本前移：
+
+```text
+冷创建：请求 → 创建资源 → 调度 → 拉镜像 → 启动 → 可用
+预热：  提前创建与启动 → 请求到来 → 分配已有环境 → 可用
+```
+
+预热不消除成本。未分配环境仍可能消耗 CPU、内存和存储；池过小导致冷启动，过大增加空闲成本。
+
+#### SandboxClaim：声明式申请
+
+应用申请符合模板要求的执行环境，由 Controller 匹配预热候选，必要时走冷创建路径，再通过状态返回分配结果。
+
+这更像“我要一个符合要求的环境”，而不是“我要手动创建所有 Pod 配置”。分配过程的身份绑定、权限和数据清理仍需验证，不能假定用过的环境可以直接安全转交另一租户。
+
+#### Sandbox Router：可选访问代理
+
+Router 为 SDK 和外部客户端提供到 Sandbox 的 HTTP 代理路径及相应连接升级能力。它不是完整企业登录和租户授权产品；入口认证、authorizer、限流和网络边界仍需配置。
+
+### 14.3 暂停是保留卷后重建，不是内存 checkpoint
+
+当前 API 的状态意图为：
+
+```yaml
+# 字段片段，不是可直接 apply 的完整资源。
+spec:
+  operatingMode: Running
+```
+
+或将其设为 `Suspended`。对应过程：
+
+```text
+Suspended → 终止并销毁 Pod → 保留 Sandbox 对象和其持久卷
+Running   → 根据当前 podTemplate 创建新 Pod → 重挂持久卷 → 应用重新启动
+```
+
+| 状态 | 暂停与恢复语义 |
+| --- | --- |
+| Sandbox 对象、元数据 | 保留 |
+| 对应 PVC 中的数据 | 暂停时保留，恢复时重新挂载 |
+| Python 变量、进程、子进程 | 不保留 |
+| 未写入持久卷的 rootfs 修改 | 不应作为持久状态依赖 |
+| 连接和会话句柄 | 需要应用重建 |
+
+这是“保留持久数据后重建进程”，不是“把进程冻结并原样恢复”。与 CetiRun 的持久 HOME 思路相近，但不意味着存在代码依赖；与 Substrate/Fast Sandbox 的内存 checkpoint 能力有实质差别。
+
+`shutdownTime` 控制到期时间，`shutdownPolicy` 控制到期后保留还是删除 Sandbox 对象。暂停不会取消到期；删除对象还会影响所属 PVC，最终存储数据处理受回收策略约束。
+
+**Suspend、过期 Retain 和 Delete 不等价。** 必须区分保留 CR、保留卷、保留进程和保留底层磁盘的不同含义。
+
+### 14.4 WarmPool 与高密度 Worker 模型不同
+
+| 维度 | SIG Apps Agent Sandbox | Agent Substrate | OpenSandbox Fast Sandbox |
+| --- | --- | --- | --- |
+| 主要对象 | Kubernetes Sandbox CRD | Actor | Sandbox + Fast Sandbox 后端 |
+| 当前主要运行模型 | 一个 Sandbox 对应一个 backing Pod | 多 Actor 复用 Worker | 多 microVM 复用 Fastlet |
+| 预热重点 | Sandbox/Pod 环境 | Worker 与模板/快照能力 | Fastlet 与相关运行资源 |
+| 暂停恢复 | 删除 Pod，保留卷后重建 | 不同保真度的快照 | microVM checkpoint |
+| 生命周期状态 | Kubernetes CRD 与协调循环 | 独立控制面数据库和调度 | FastPath + CRD 持久化 |
+
+参考 roadmap 仍将 Multi-Sandbox per Pod、自动按活跃度暂停与访问恢复等列为计划方向。不能把未来方向当作默认已实现能力。
+
+一沙箱一 Pod 也不能直接推导性能差。预热、缓存、API 与控制器调优、CNI、镜像和实际负载都会影响表现，应测量完整路径，而不是只按架构标签排名。
+
+### 14.5 安全职责：编排隔离，而不是自动提供全部隔离
+
+#### RuntimeClass 与节点运行时
+
+节点必须安装相应运行时，模板也必须使用正确的 `runtimeClassName`。仅创建 Sandbox CRD 不会自动获得 gVisor 或 Kata 隔离。普通容器路径不能宣称具备与 VM 相同的边界。
+
+#### 模板默认值与直接创建路径
+
+参考安全文档说明，通过 SandboxTemplate 创建时，未指定的 `automountServiceAccountToken` 默认设为 `false`；Managed NetworkPolicy 默认模式限制入口，并阻止部分内部网络和云 metadata 访问。
+
+这些配置依赖可执行 NetworkPolicy 的网络实现，且“允许公共互联网出口”不是严格的目标域名白名单。
+
+裸 Sandbox CRD 不应被假定具有与模板路径相同的全部默认保护。管理员仍应通过 admission、RBAC、资源限额和网络策略强制约束。
+
+#### Router 的默认授权边界
+
+参考 threat model 明确说明 Router 默认 authorizer 为 `AllowAll`。IP 格式和地址类别校验不能替代租户授权。
+
+知道 Sandbox ID 不等于拥有访问权限。生产入口需要认证、合适的 authorizer、限流、连接控制和阻止绕过代理的网络配置。WebSocket 等长连接也应单独审查资源限制。
+
+### 14.6 与 OpenSandbox：已有 provider，但不是全部能力自动互通
+
+```text
+应用 → OpenSandbox SDK/API → OpenSandbox Server
+                               ↓
+                    agent-sandbox workload provider
+                               ↓
+                    SIG Apps Sandbox CRD / Controller
+                               ↓
+                         Pod / PVC / Service
+```
+
+该链路中，OpenSandbox 提供开发者执行接口，SIG Apps 项目负责 Kubernetes 编排，底层 runtime 提供实际隔离。
+
+参考集成配置使用 `workload_provider = "agent-sandbox"`，并有以下边界：
+
+- provider 使用 `agents.x-k8s.io/v1beta1`，没有 `v1alpha1` fallback；旧 CRD/controller 必须按兼容迁移流程升级。
+- pause/resume 通过 patch `spec.operatingMode` 实现，销毁并重建 Pod，不保存内存或未持久化 rootfs 修改。
+- 当前 provider 明确拒绝 `poolRef`。上游有 SandboxClaim/WarmPool，不代表此适配完整暴露这些能力。
+- provider 为新资源设置 `spec.service: true`，因为 ingress 使用 `status.serviceFQDN`。
+- 当前上游 API 未指定 `service` 时不一定为新资源自动创建 Service。升级时不能把旧示例默认值套用到新资源；provider 也不会自动重写所有已有资源。
+
+**同一个 OpenSandbox pause API，在 Docker、SIG Apps provider、Fast Sandbox 下可以有完全不同的状态与资源回收语义。**
+
+### 14.7 与 Substrate：目标重叠，不是默认依赖
+
+SIG Apps 路径以 Sandbox CRD、Controller、Pod、PVC、RuntimeClass 和 NetworkPolicy 为中心；Substrate 以 Actor API、独立状态数据库、Worker 调度、快照和身份路由为中心。
+
+不能把 SIG Apps 项目当作 Substrate 的默认底座，也不能把 Substrate 当作它的 UI。参考架构没有给出这种默认依赖。
+
+- 需要 Kubernetes 原生单 Pod 环境管理：先评估 SIG Apps Agent Sandbox。
+- 需要复杂内存状态恢复、多实例复用 Worker 与 Actor 路由：先评估 Substrate。
+- 只需要持久工作目录：不必因为“有状态”就直接选内存快照平台。
+
+若要组合，应明确 Actor 与 Sandbox 的生命周期、身份、存储和后端映射，而不是同时让两个控制器管理同一个 Pod。
+
+### 14.8 与 CetiRun：潜在执行层，不是已接通的依赖
+
+CetiRun 提供员工 Portal、模型/预算/技能、连接和 Agent Operator；SIG Apps 项目提供执行环境资源管理。
+
+可以设计让 CetiRun Operator 创建 SIG Apps Sandbox，以复用模板、预热与生命周期能力，但需要适配 HOME、PVC、路由、暂停恢复、策略、终端、桌面、日志和健康检查。这是候选集成方案，不是已确认的开箱即用能力。
+
+CetiRun 自己的 Sandbox CRD 与 `agents.x-k8s.io` 下的 Sandbox 不是同一种资源，不能直接互换 YAML。
+
+## 十五、四个项目放在一起，应该怎样理解？
+
+最常见的误区是：都有 Agent、Sandbox 和 Kubernetes，所以是四种可直接替换的实现。正确做法是先按职责分层，再看具体后端，最后区分真实集成与架构候选。
+
+### 15.1 先分四类问题，不要先比较项目名称
+
+| 层次 | 核心问题 | 典型能力 |
+| --- | --- | --- |
+| 用户与治理 | 谁能使用哪个 Agent，以及哪些模型、预算和账户？ | 登录、所有权、策略、模型网关、技能、审计 |
+| 应用与工具接口 | 应用如何得到可操作的执行环境？ | 创建沙箱、命令、文件、代码解释器、终端 |
+| 执行环境管理 | 环境如何创建、分配、暂停、恢复和回收？ | 模板、预热、生命周期、持久状态、路由 |
+| 隔离运行时 | 不可信代码如何与节点和其它租户隔离？ | gVisor、Kata、Firecracker 与宿主机配置 |
+
+CetiRun 重心是用户治理并管理完整 Agent 部署；OpenSandbox 重心是接口和后端适配；SIG Apps 项目重心是 Kubernetes 执行环境管理；Substrate 重心是有状态 Actor 调度、身份与恢复。
+
+这些是职责重心，不是互不重叠的层。不能画成 `CetiRun → OpenSandbox → Substrate → SIG Apps Agent Sandbox` 并声称是现成依赖链，也不需要为了一个 Agent 同时安装四套平台。
+
+### 15.2 看主要管理对象
+
+| 项目 | 主要对象 | 日常操作 |
+| --- | --- | --- |
+| SIG Apps Agent Sandbox | Kubernetes 执行环境 | 提交 CRD、申请模板、分配预热实例、暂停回收 |
+| Agent Substrate | 有身份和状态的 Actor | 创建 Actor、路由、分配 Worker、快照恢复 |
+| OpenSandbox | 可通过 API 操作的沙箱 | 创建环境、运行代码、命令、文件操作 |
+| CetiRun | 属于员工的完整 Agent | 创建个人 Agent、模型、技能、连接和预算 |
+
+同样提供 Python 环境，SIG Apps 首先关心模板/PVC/RuntimeClass/Claim，Substrate 关心 Actor 和恢复状态，OpenSandbox 关心 SDK 操作，CetiRun 关心员工如何拥有并使用 Agent。
+
+### 15.3 真实关系图与平行后端
+
+```text
+OpenSandbox API
+    ├─ Docker
+    ├─ 自身 Kubernetes 后端
+    ├─ SIG Apps Agent Sandbox   ← 已有 provider，有明确适配限制
+    └─ Fast Sandbox            ← 另一条独立后端
+
+应用 → Substrate API → Actor 控制面 → WorkerPool → 沙箱/快照
+
+员工 → CetiRun Portal/治理 → Agent Operator → 工作负载/持久 HOME
+```
+
+SIG Apps Agent Sandbox、OpenSandbox BatchSandbox、Fast Sandbox 和 CetiRun Sandbox 属于不同资源模型。
+
+选择一个 OpenSandbox 后端，不要求安装其它后端。“可以调用 API 组合”与“项目已提供受支持的集成”必须分开描述。尤其不能由 SIG Apps 的某项能力推导出 OpenSandbox provider 已完整支持它。
+
+### 15.4 有状态至少有三种含义
+
+1. **应用数据状态**：对话、任务记录、文件和记忆笔记；通常可用数据库、对象存储或持久卷。
+2. **执行环境状态**：依赖、rootfs 修改、工作目录和工具初始化结果；可用镜像、卷或文件系统快照保存。
+3. **进程状态**：变量、内存对象、解释器和中间计算；通常需要进程或 VM checkpoint。
+
+| 项目或路径 | 主要状态语义 |
+| --- | --- |
+| SIG Apps 暂停 | 销毁 Pod，保留 CR 与对应持久卷 |
+| CetiRun 暂停 | 停止工作负载，保留 HOME 等应用状态 |
+| OpenSandbox Docker pause | 冻结进程，内存仍驻留 |
+| OpenSandbox agent-sandbox provider | 上游 Pod 重建与持久卷语义 |
+| OpenSandbox Fast Sandbox | 对应 microVM 磁盘、VM 状态、内存 checkpoint |
+| Substrate | 按配置和实际支持范围提供卷、rootfs、内存快照 |
+
+相同的 pause/resume 或“记忆”表述不构成相同恢复保证。内存恢复也不自动恢复外部事务、锁、连接和副作用的一致性。
+
+### 15.5 预热、密度与资源释放是三件事
+
+必须区分：
+
+1. 提前准备环境，减少请求等待；
+2. 多个执行实例复用一个工作单元，提高密度；
+3. 不活跃实例释放资源，需要时从状态恢复。
+
+SIG Apps WarmPool 主要提前准备 Sandbox/Pod；Substrate 通过 Worker 承载 Actor 并协调状态；Fast Sandbox 通过 Fastlet 承载 microVM；CetiRun 的个人 Agent 托管不能直接当作高密度内存恢复池。
+
+**预热启动快不等于空闲成本低，暂停不等于释放内存，释放内存不等于节点账单下降。**
+
+应分别测量分配延迟、应用就绪时间、活跃密度、预热空闲成本、暂停资源回收和节点实际缩容。
+
+### 15.6 身份与安全需要拆开
+
+| 身份 | 回答的问题 |
+| --- | --- |
+| 用户身份 | 谁在访问平台？ |
+| 执行实例身份 | 请求来自哪个 Sandbox 或 Actor？ |
+| 外部服务身份 | 实例能代表谁访问代码仓库、云和其它 API？ |
+
+CetiRun 强调员工与外部账户，Substrate 强调 Actor 身份与边界，OpenSandbox 提供 API 和后端相关凭证保护，SIG Apps 依托 Kubernetes RBAC、模板和运行时编排。
+
+资源 UID、标签和 Service 名称不是完整认证方案。入口登录不等于运行时隔离，使用 Kata 也不等于租户授权正确。
+
+还要分别验证模板是否能被绕过、公共出口是否允许凭证外传、路由是否检查所有权，以及高权限管理员能访问哪些数据。不能只检查某一层就宣称整个系统安全。
+
+### 15.7 组合前明确生命周期控制权
+
+一个需要防止的设计问题是：上层要求 Agent Running，下层因空闲暂停，上层发现 Pod 缺失又重新创建，两个系统反复协调。这是集成风险示例，不是已确认发生的产品缺陷。
+
+| 职责 | 必须确定的责任方或协议 |
+| --- | --- |
+| 创建和删除 | 谁最终决定实例存在？ |
+| 暂停和恢复 | 谁判断空闲，谁执行，谁更新状态？ |
+| 到期回收 | 上层租期与下层 TTL 如何对应？ |
+| 持久数据 | 谁拥有卷、快照和删除权限？ |
+| 用户授权 | 谁验证用户与实例的关系？ |
+| 外部凭证 | 谁保存、注入、撤销与轮换？ |
+| 故障重试 | 如何避免重复创建和外部副作用？ |
+| 路由 | 恢复或迁移后谁刷新 endpoint？ |
+
+通常由上层表达业务意图，下层负责执行，通过明确接口同步状态，而不是多个 Controller 直接争用相同 Pod。删除尤其需要端到端定义，不能只删除上层记录却遗留秘密、卷或快照。
+
+### 15.8 从工具层集成，比立刻替换托管层更可控
+
+```text
+用户 / 企业 Agent 平台
+    ↓
+常驻 Agent
+    ├─ 对话、规划、审批、模型调用
+    └─ 代码执行工具
+             ↓
+       沙箱执行服务
+             ↓
+       隔离执行环境
+```
+
+已有 CetiRun 或自建 Agent 服务时，可以把高风险执行交给 OpenSandbox，或封装 Substrate/SIG Apps 的执行服务，而不立即迁移整个 Agent。
+
+优点包括：主会话和治理保持不变、按风险逐步迁移、任务输入输出更明确、容易建立独立权限边界。
+
+代价是仍需适配工具协议、文件传输、身份映射和清理。不能把主 Agent 的整个 HOME、所有 token 和权限原样复制到不可信环境。
+
+只有整个 Agent 的资源、复杂状态或恢复成为主要瓶颈时，才值得进一步评估替换完整托管后端。
+
+### 15.9 按真实目标决定 PoC 起点
+
+| 主要目标 | 建议起点 | 重点验证 |
+| --- | --- | --- |
+| Kubernetes 原生单实例环境 | SIG Apps Agent Sandbox | CRD、RuntimeClass、PVC、模板、预热与回收 |
+| 快速接入命令、文件和代码 | OpenSandbox | SDK、镜像、工具协议、后端状态语义 |
+| 大量有状态 Actor | Substrate | 快照、路由、Worker 复用、故障恢复 |
+| 高密度 microVM 与内存恢复 | Substrate 对比 OpenSandbox Fast Sandbox | 正确性、端到端延迟、完整成本 |
+| 员工自助使用完整 Agent | CetiRun | 登录、所有权、策略、预算、连接和数据保留 |
+| 已有平台，仅缺危险代码隔离 | 外接沙箱服务 | 工具接口、数据传递、最小权限和清理 |
+| 普通聊天/RAG/可信 API | 暂不引入完整沙箱平台 | 现有应用与数据权限是否足够 |
+
+建议起点只是 PoC 顺序，不是跳过安全、可靠性和成本测试后的最终决定。
+
+### 15.10 选最少需要补齐的，而不是功能最多的
+
+最终回答四个问题：
+
+1. 核心抽象是否匹配业务对象：员工 Agent、可调用沙箱、Kubernetes 环境，还是 Actor？
+2. 状态和安全契约是否足够：文件还是内存、什么隔离、何种身份与凭证边界？
+3. 还需自建多少关键能力：一个适配器，还是完整授权、快照、路由、预算和故障恢复？
+4. 复杂度是否被真实收益覆盖：减少开发维护、降低成本，还是提高隔离和恢复能力？
+
+好的结论应是：项目覆盖当前最重要的需求，剩余适配可控，并且真实负载验证了安全、状态正确性和成本收益。
+
+不能仅凭 Agent、Sandbox、microVM、Kubernetes 等标签选型。执行平台还需要明确维护者、升级兼容性、数据迁移、故障排查和退出路径。
+
+**最终总结：SIG Apps Agent Sandbox 是 Kubernetes 沙箱工作负载 API；Substrate 是有状态 Actor 执行平台；OpenSandbox 是面向应用的沙箱接口与后端适配平台；CetiRun 是面向员工的 Agent 托管与治理产品。它们有交集也可组合，但只有明确职责、状态语义和控制权，组合才有价值。**
+
 ## 参考资料
 
-本文技术描述参考以下上游资料；为便于复核，文档链接固定到调研时的提交：Agent Substrate `081ef6dc657e0bc0307367c0fd84080438e730d8`，OpenSandbox `4d808c9802f0e8e6aac091da5158467fd5c49b3d`，CetiRun `f5aa2f58631181653e265702fb99f3a925550c3b`。这些是主分支调研快照，不等于某个发布版本的统一功能承诺。部署时请另外核对所选版本，避免把历史文档当作最新能力清单。
+本文技术描述参考以下上游资料；为便于复核，文档链接固定到调研时的提交：Agent Substrate `081ef6dc657e0bc0307367c0fd84080438e730d8`，OpenSandbox `4d808c9802f0e8e6aac091da5158467fd5c49b3d`，CetiRun `f5aa2f58631181653e265702fb99f3a925550c3b`，SIG Apps Agent Sandbox `bc731ac9751bcf5cf204ffa611cdc14916f85330`。这些是主分支调研快照，不等于某个发布版本的统一功能承诺。部署时请另外核对所选版本，避免把历史文档当作最新能力清单。
 
 1. [项目 README](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/README.md)
 2. [Architecture：组件、调度与生命周期](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/docs/concepts/architecture.md)
@@ -1183,3 +1528,11 @@ CetiRun 对 Azure/AKS、Entra ID、Istio、Kata、Cilium、存储与可观测性
 20. [CetiRun Security：身份、数据和运维权限边界](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/security/_index.md)
 21. [CetiRun Roadmap：计划而非已交付能力](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/overview/roadmap.md)
 22. [CetiRun Agent Harness：Custom 镜像与运行契约](https://github.com/Azure/cetirun/blob/f5aa2f58631181653e265702fb99f3a925550c3b/site/content/en/docs/reference/agent-harness.md)
+23. [SIG Apps Agent Sandbox README：架构与资源](https://github.com/kubernetes-sigs/agent-sandbox/blob/bc731ac9751bcf5cf204ffa611cdc14916f85330/README.md)
+24. [Sandbox v1beta1 API：暂停、持久卷、Service 和到期语义](https://github.com/kubernetes-sigs/agent-sandbox/blob/bc731ac9751bcf5cf204ffa611cdc14916f85330/api/v1beta1/sandbox_types.go)
+25. [Agent Sandbox Threat Model：模板默认值与 Router 授权](https://github.com/kubernetes-sigs/agent-sandbox/blob/bc731ac9751bcf5cf204ffa611cdc14916f85330/docs/security/threat_model.md)
+26. [Agent Sandbox Roadmap：区分计划与已实现能力](https://github.com/kubernetes-sigs/agent-sandbox/blob/bc731ac9751bcf5cf204ffa611cdc14916f85330/roadmap.md)
+27. [Agent Sandbox Configuration：控制器、WarmPool 和性能配置](https://github.com/kubernetes-sigs/agent-sandbox/blob/bc731ac9751bcf5cf204ffa611cdc14916f85330/docs/configuration.md)
+28. [Sandbox Router：访问数据面](https://github.com/kubernetes-sigs/agent-sandbox/blob/bc731ac9751bcf5cf204ffa611cdc14916f85330/sandbox-router/README.md)
+29. [OpenSandbox Agent Sandbox Integration：兼容性与生命周期](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/examples/agent-sandbox.md)
+30. [OpenSandbox agent-sandbox provider：实际接口与限制](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/server/opensandbox_server/services/k8s/agent_sandbox_provider.py)
