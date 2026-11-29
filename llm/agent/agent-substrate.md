@@ -1,4 +1,4 @@
-# Agent Substrate：架构、适用场景与选型指南
+# Agent Substrate：架构、适用场景、选型指南及 OpenSandbox 对比
 
 > 本文介绍 [agent-substrate/substrate](https://github.com/agent-substrate/substrate)。项目事实依据为文末所列上游文档，选型建议和容量示例是本文的工程分析，不是项目的性能承诺。本文未进行实际部署或性能测试。上游能力仍在演进，部署前应核对所选版本的 API、安全状态和运行时兼容性。
 
@@ -559,9 +559,341 @@ CPU 低不代表可以安全休眠：进程可能在等待模型响应、持有�
 
 **最终判断标准不是“这是一个先进的 Agent 项目”，而是“它是否比简单方案，更可靠、更安全或更经济地解决真实的执行环境问题”。**
 
+## 十、与 OpenSandbox 的区别
+
+[OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) 与 Agent Substrate 有很大交集，但出发点和抽象层次不同：
+
+- **Agent Substrate** 更偏向 Kubernetes 上的有状态 Actor 运行基础设施，核心是强隔离、Actor 身份、计算资源复用、快照与恢复。
+- **OpenSandbox** 更偏向面向应用开发者的通用沙箱平台，提供代码、命令、文件、终端和生命周期 API，并适配多种运行后端。
+- **OpenSandbox + Fast Sandbox** 进一步进入高密度、有状态 microVM 运行平台领域，与 Substrate 形成直接竞争。
+
+**不能简单概括为“OpenSandbox 无状态，Substrate 有状态”。** 参考版本的 OpenSandbox 已具备预热 microVM 池、内存和磁盘 checkpoint、跨节点恢复、可选自动休眠与访问唤醒能力，但这些能力依赖具体后端与配置，不属于所有部署的统一保证。
+
+本节比较的是文末固定提交对应的架构，不是两个默认安装的性能实测，也不保证所有能力都已进入同一个发布版本。
+
+### 10.1 核心抽象：Actor 基础设施与沙箱 API
+
+Substrate 首先考虑：如何让大量逻辑上长期存在的 Actor 安全复用较少计算资源，并在需要时恢复？
+
+```text
+应用 / Agent 框架
+       ↓
+ActorTemplate → Actor
+       ↓
+Actor 生命周期、身份、请求路由
+       ↓
+WorkerPool / Worker
+       ↓
+gVisor 或 microVM
+```
+
+OpenSandbox 首先考虑：应用如何通过统一 API 获得可操作的隔离环境，不必自行实现不同后端的执行和文件管理？
+
+```text
+应用 / Agent / SDK / CLI / MCP
+       ↓
+统一沙箱 API
+ ├─ 创建、暂停、恢复、删除
+ ├─ 执行命令和代码
+ ├─ 文件读写
+ ├─ Shell / PTY
+ └─ 访问浏览器、桌面或服务端口
+       ↓
+Docker / Kubernetes 容器 / Fast Sandbox microVM
+```
+
+简化理解：Substrate 更强调“管理大量有身份、有状态的执行实例”；OpenSandbox 更强调“把沙箱能力作为易用 API 提供给应用”。
+
+### 10.2 整体能力对照
+
+| 维度 | Agent Substrate | OpenSandbox |
+| --- | --- | --- |
+| 核心抽象 | Actor、ActorTemplate、WorkerPool | Sandbox、执行 API、可替换后端 |
+| 平台定位 | 有状态沙箱运行基础设施 | 通用沙箱服务和开发者工具平台 |
+| 本地起步 | 主要围绕 Kubernetes | 可从 Docker 单机开始 |
+| 开发接口 | Actor 生命周期、gRPC、`kubectl-ate`、服务路由 | 多语言 SDK、REST/OpenAPI、CLI、MCP |
+| 内置执行接口 | 不是主要产品抽象，具体工作负载提供自身能力 | 命令、文件、代码解释器、PTY 等 |
+| 隔离机制 | gVisor 或 microVM，不提供普通容器 Actor 路径 | 普通容器或更强隔离运行时，依赖配置 |
+| 有状态恢复 | 核心能力，支持不同快照保真度 | 支持，但依赖具体后端 |
+| 高密度资源池 | 多 Actor 复用 Worker | 容器池；Fast Sandbox 多 microVM 复用 Fastlet |
+| 访问唤醒 | Actor 路由的重要部分 | Fast Sandbox 可配置 wake-on-access |
+| 自动休眠 | 架构明确由上层显式调用休眠 API | Fast Sandbox 可配置 idle auto-pause |
+| 凭证保护 | Actor 身份和出口凭证处理是核心设计 | Credential Vault，依赖后端和配置 |
+| 运维成本 | 从一开始就是集群运行平台 | Docker 起步较轻，完整 Fast Sandbox 同样复杂 |
+
+OpenSandbox 的优势不是“永远更轻”，而是可以从较轻后端起步。启用完整集群、网络和 microVM 能力后，同样需要认真运维。
+
+### 10.3 pause/resume 不等价：必须区分后端
+
+Substrate 支持 `VOLUMES`、`ROOTFS` 和 `MEMORY` 快照，具体恢复保真度、同步/异步持久化和降级语义见第三节。
+
+OpenSandbox 在同一生命周期 API 下有不同实现：
+
+| 后端 | 暂停/恢复的主要语义 | 进程内存 | 运行资源回收 |
+| --- | --- | --- | --- |
+| Docker | 容器 pause/unpause | 原进程内存仍驻留 | 通常不释放驻留内存 |
+| Kubernetes BatchSandbox 普通路径 | 将 rootfs 提交为镜像，删除并重建工作负载 | 通常不保存进程内存 | 释放原工作负载资源 |
+| 配置 QEMU 状态契约的路径 | 对应 VM 状态 checkpoint/restore | 按该契约的支持范围 | 依实现和配置验证 |
+| Fast Sandbox | Firecracker rootfs、VM 状态和 guest memory checkpoint | 支持对应内存恢复 | 暂停完成后释放 Fastlet 容量 |
+
+**Docker pause 只是冻结进程，不等于保存内存到远端并释放计算容量。** Kubernetes 的 rootfs 快照也不等于内存快照。其它 provider 的具体支持范围应单独核对，不能由统一 API 推导。
+
+更直接的对照是 Substrate 与 OpenSandbox 的 Fast Sandbox 后端。后者可以生成完整 microVM checkpoint，并在不同 Fastlet 上恢复，也能发布可复用状态供新环境创建。
+
+两者的关键契约差异包括：
+
+- Fast Sandbox 的 pause API 返回 `202 Accepted`，只表示请求已接受，**不表示暂停或上传完成**；只有完整 artifact 集合进入 store 后，状态才报告暂停完成。
+- Substrate 默认异步休眠可以在本地 checkpoint 完成后返回，随后上传；需要区分本地完成与远端持久化完成。
+- Fast Sandbox 恢复后更新路由代次，客户端应重新解析 endpoint，不能继续假设旧路由有效。
+- Substrate 通过 Actor 逻辑身份和路由层定位当前 Worker，但同样不保证原来的外部连接持续有效。
+- 两者都不能用内存恢复替代业务事务、幂等性和外部连接恢复。
+
+这些差异会影响延迟、RPO/RTO、客户端集成和故障处理，比“都支持暂停恢复”这个标签更重要。
+
+### 10.4 控制面：数据库中的 Actor 与 CRD 驱动的 Sandbox
+
+Substrate 的 Actor、ActorTemplate 通过自己的 API 管理，保存在控制面数据库中；Kubernetes 管理 WorkerPool、Worker Pod 等基础设施。
+
+```text
+Kubernetes：WorkerPool / Worker Pod
+Substrate 数据库：Actor / ActorTemplate / 生命周期记录
+```
+
+OpenSandbox 的普通 Kubernetes 路径可以使用自身 BatchSandbox provider，也可以集成 `kubernetes-sigs/agent-sandbox` provider。
+
+Fast Sandbox 则是由 OpenSandbox 集成的[独立平台项目](https://github.com/opensandbox-group/fast-sandbox)：
+
+```text
+OpenSandbox API → FastPath → 预热 Fastlet Pod → 多个 Firecracker microVM
+```
+
+其特点是：
+
+- FastPath 处理运行时操作与快速分配；
+- 持久化意图和状态保存在 `sandbox.fast.io` CRD；
+- 创建沙箱不必每次重新经历 Pod 调度、watch 传播和 kubelet 启动路径；
+- 但不意味着完全绕过 Kubernetes 持久化写入；
+- 每个 Fastlet 承载多个沙箱，复用出口和 DNS 等服务。
+
+因此，两者都在减少“每个实例新建一个 Pod”的成本，但控制面状态模型不同。
+
+不能由此直接判断谁规模更大。应测试生命周期吞吐、数据库或 Kubernetes API 压力、状态一致性、控制面恢复和峰值尾延迟。
+
+### 10.5 开发接入：OpenSandbox 更偏开箱即用
+
+如果应用需要立即获得命令、文件和代码执行能力，OpenSandbox 提供更直接的现成接口：
+
+```python
+# 仅展示接口风格，不是完整可运行程序。
+sandbox = await Sandbox.create("alpine")
+execution = await sandbox.commands.run("echo hello")
+# 还可通过 sandbox.files 管理文件。
+await sandbox.destroy()
+```
+
+它提供 Python、TypeScript/JavaScript、Java/Kotlin、Go 和 C# SDK，以及代码解释器、Shell session、PTY、CLI、MCP 和浏览器/桌面/IDE 示例。各语言的具体功能和最低版本仍需核对。
+
+浏览器或桌面示例不表示平台替代了全部浏览器操作工具，通常还需要相应镜像和工作负载。
+
+Substrate 更偏向准备应用镜像与模板、创建 Actor、调用 Actor 内应用的服务接口，再管理其运行与休眠。
+
+所以，应用团队希望快速获得代码执行服务，OpenSandbox 通常更容易开始；平台团队希望统一管理长期 Actor，Substrate 的抽象更贴近该目标。这不意味着另一方无法实现对应场景，而是现成接口和责任边界不同。
+
+### 10.6 安全：都有凭证代理，但默认与后端边界不同
+
+Substrate 将沙箱、Actor 身份、受控 ingress/egress 和沙箱外凭证处理作为统一设计。但安全文档仍列出尚未完成项，不能视为所有安全要求已经满足。
+
+OpenSandbox 可以运行普通容器，也可以选择 gVisor、Kata 或 Fast Sandbox 的 microVM。**“运行在 OpenSandbox 中”本身不能说明隔离强度。** 还要检查 runtime、capability、节点权限、API/endpoint 认证、网络策略和凭证配置。
+
+例如，参考版本的部署文档说明 FastPath 系统认证与 TLS 需要显式配置，默认兼容路径不自动启用。这里说的是 FastPath 组件间的系统认证，不等于 OpenSandbox 的全部 API 都没有认证；两者必须分别审查。
+
+OpenSandbox 的 Credential Vault 也能让沙箱内工具使用空值或占位凭证，由出口代理为获准请求注入真实秘密。因此，不能说凭证注入是 Substrate 独有能力。
+
+其具体约束包括：
+
+- 容器侧 Credential Vault 要求合适的 egress 模式，不能只依赖 DNS 过滤；
+- 同一网络命名空间中额外的透明 service-mesh sidecar 可能与其拦截机制不兼容；
+- 容器侧 Kubernetes pause 重建 Pod 后，Vault 可能需要由可信控制端重新配置；
+- Fast Sandbox 的共享 egress 和 Vault 持久化/恢复语义与容器侧不同，需要单独审计其可信存储面；
+- 部分 Fast Sandbox 凭证拦截模式明确标为实验性。
+
+**安全比较应针对具体部署组合，而不是按项目名称排名。** 无论采用哪一个，应用层授权、审批、数据边界和副作用控制仍不可省略。
+
+### 10.7 自动休眠与访问唤醒
+
+Substrate 当前架构明确由上层调用 `SuspendActor` 触发休眠，请求路由可唤醒 Actor。应用或上层框架需要确定安全休眠时机。
+
+OpenSandbox Fast Sandbox 提供可选自动化流程：
+
+```text
+一段时间没有新的 ingress 请求
+    ↓
+根据 idlePolicy 自动暂停
+    ↓
+新请求到达
+    ↓
+网关等待恢复，然后转发
+```
+
+但需要注意：
+
+- 适用于相应 Fast Sandbox 路径，不是所有后端；
+- server、ingress 和单个 sandbox 都必须明确启用，默认关闭；
+- 活跃度主要通过入口请求观察；
+- 自动暂停的活跃记录依赖 Redis；唤醒本身不依赖 Redis；
+- 有限的等待预算和队列不构成无限容量保证。
+
+后台任务没有新入口请求，不代表空闲。`activeProbe` 可以由应用明确报告仍在工作，以避免错误暂停。
+
+已建立的 WebSocket/SSE 帧也不算新的入口请求。应按实际需求使用探测、新 HTTP 请求或不启用自动暂停，不能假设 WebSocket ping 会自动维持活跃状态。
+
+OpenSandbox 提供了更现成的自动化入口，但正确的业务休眠语义仍需应用配合。
+
+### 10.8 性能与成本：不能直接比较 README 数字
+
+参考版本中 OpenSandbox Fast Sandbox 部分创建指标明确是 `t_api_ack`，即 API 确认时间，不等于环境完成恢复、应用就绪或第一条命令成功。
+
+同样，Firecracker 进程的 PSS 不等于整个沙箱成本，还需要计入 guest 内存的实际驻留、文件缓存、共享服务和节点组件。
+
+两者应在相同镜像、任务、安全等级和并发下比较：
+
+1. 首次创建到应用可用；
+2. 本地恢复和跨节点恢复；
+3. 请求端到端 P95/P99；
+4. 峰值并发下的失败率；
+5. 固定任务量的节点小时数；
+6. 快照存储、传输和后台组件成本；
+7. 故障恢复和人工维护成本。
+
+不能把“几十毫秒 API ack”与“几百毫秒恢复到可用”直接相比，得出数倍性能差距。缺少同条件实测时，只能判断架构适配性，不能宣布性能胜负。
+
+## 十一、最终判断：应该选择哪一个？
+
+两者不是“高级版与简化版”的关系。OpenSandbox 的优势更偏开发者接口、工具集成和后端选择；Substrate 更偏围绕有状态 Actor 建立统一运行基础设施。随着 Fast Sandbox 接入，两者在高密度、有状态 microVM 生命周期领域已经明显重叠。
+
+应根据主要需求、具体后端行为和验证结果选择，而不是只比较功能列表。
+
+### 11.1 快速给 Agent 加上代码执行能力：优先评估 OpenSandbox
+
+如果已有 Agent 应用，只缺隔离环境来执行 Python/shell、读写文件、安装依赖、获取流式输出或操作终端，主要问题是：
+
+> 如何以较少集成代码，把一个可操作的沙箱交给应用？
+
+OpenSandbox 的 SDK、执行 API、CLI 和 MCP 更直接覆盖这些需求。可以先用 Docker 验证工作流，再决定是否需要 Kubernetes、强隔离 runtime 或 Fast Sandbox。
+
+没有必要一开始就为整个应用引入 Actor 平台。但 Docker 上功能验证成功，不代表生产隔离、安全、持久化和恢复已验证。
+
+### 11.2 建设长期多租户 Actor 平台：优先评估 Substrate
+
+如果每个用户或业务实体拥有稳定逻辑身份和复杂执行状态，不活跃时休眠，请求到达后恢复，并由平台统一管理路由、网络和凭证，那么问题已不只是执行一条命令，而是：
+
+> 如何管理大量有状态实例的完整生命周期，并将逻辑身份与物理资源解耦？
+
+Substrate 的 Actor、ActorTemplate、WorkerPool 和路由模型更直接表达这些需求。如果系统准备围绕 Actor 生命周期组织，应把它列入首批候选。
+
+这不保证性能更好或运维更简单，而是抽象可能更适合平台设计，减少自行拼装生命周期逻辑。
+
+### 11.3 大规模有状态沙箱：比较具体组合
+
+面对“大量实例 + 不可信代码 + 复杂状态 + 空闲释放内存 + 快速恢复”，正确比较对象是：
+
+> **Agent Substrate vs OpenSandbox + Fast Sandbox**
+
+不能拿 Substrate 与默认 Docker 配置直接比较。统一 API 下的暂停语义差异很大，必须对齐条件：
+
+| 条件 | 必须明确的问题 |
+| --- | --- |
+| 隔离等级 | 普通容器、gVisor 还是 microVM？ |
+| 状态保留 | 只保留文件，还是必须保留内存？ |
+| 持久化完成点 | API 已接受、本地完成，还是远端持久化完成？ |
+| 故障恢复 | 原节点消失后，能恢复什么、多久恢复？ |
+| 网络行为 | 是否需要重连、重新获取 endpoint？ |
+| 计算释放 | 暂停完成后究竟释放哪些资源？ |
+| 安全配置 | 认证、策略与凭证保护是否采用同等要求？ |
+
+这些条件一致后，性能和成本数据才具有可比性。
+
+### 11.4 不只看功能数量，还要看减少多少自建工作
+
+OpenSandbox 更可能减少多语言客户端、命令执行、文件操作、PTY、代码解释器和不同后端适配的工作。
+
+Substrate 更可能减少 Actor 身份与实例管理、逻辑到物理分配、快照协调、按身份路由和围绕 Actor 建立安全边界的工作。
+
+这只是方向，不是绝对分界；Fast Sandbox 同样覆盖大量生命周期能力。最有效的问题是：
+
+> 不用这个项目，我们需要实现并长期维护什么？采用之后，还剩什么必须自己做？
+
+不仅统计首次接入节省的代码，也要计算升级、故障排查、数据迁移、安全维护和退出成本。
+
+### 11.5 安全不能按项目名称排名
+
+不能直接得出“Substrate 一定更安全”“有 microVM 就默认安全”或“有凭证代理就不会泄漏秘密”。
+
+```text
+实际安全性
+  = runtime 隔离
+  + 节点权限
+  + 控制面认证授权
+  + 网络边界
+  + 出口策略
+  + 凭证管理
+  + 资源限制
+  + 审计、补丁与升级
+```
+
+Substrate 的安全模型更集中，但仍需核对实现状态；OpenSandbox 运行路径更多，必须核对所选后端的保证和默认值。
+
+对外多租户服务应先完成威胁模型和隔离验证，再比较启动速度。性能收益不能抵消不可接受的数据泄漏或越权风险。
+
+### 11.6 不根据宣传数字决定胜负
+
+使用相同镜像、任务、并发和安全条件，测量请求到实际执行、本地/跨节点恢复、P95/P99、容量耗尽、反复恢复后的正确性，以及固定业务量的完整成本。
+
+没有这样的测试，最多能判断“架构更匹配”，不能判断“性能一定更好、成本一定更低”。测试必须包含节点故障与升级，而不是只测理想情况下的创建速度。
+
+### 11.7 有些场景两者都不需要
+
+如果 Agent 只是读取会话、调用模型与可信 API，再把结果写回数据库，普通服务、数据库和队列通常足够。
+
+少量一次性任务可先使用 Job 或轻量执行服务；等待审批但状态易于序列化时，持久化工作流往往比保存进程更合适。
+
+不要因为应用叫 Agent 就引入沙箱平台，也不要为尚未出现的未来规模提前承担全部复杂度。
+
+### 11.8 实用选择顺序
+
+| 当前主要需求 | 建议起点 |
+| --- | --- |
+| 普通聊天、RAG、可信 API 编排 | 暂不引入两者 |
+| 快速获得命令、文件和代码执行接口 | 优先评估 OpenSandbox |
+| 单机验证，后续迁移集群 | 评估 OpenSandbox 的分阶段接入 |
+| 长期存在、有身份和复杂状态的大量 Actor | 优先评估 Substrate |
+| 高密度、可释放内存的有状态沙箱 | 对比 Substrate 与 OpenSandbox + Fast Sandbox |
+| 严格多租户或合规要求 | 先做安全与兼容性评审 |
+| 已有成熟执行平台 | 先评估迁移收益，不默认替换 |
+
+“优先评估”只是决定 PoC 顺序，不是跳过测试直接选定。
+
+### 11.9 最终结论应该可验证
+
+好的选型结论可以是：
+
+> 选择 OpenSandbox，因为主要需求是统一代码、命令和文件接口，不要求保存进程内存；所选后端通过了隔离验证，集成与运维成本低于自行实现。
+
+或者：
+
+> 选择 Agent Substrate，因为业务需要大量长期存在的有状态 Actor，身份与恢复模型匹配；真实负载验证了状态正确性、恢复延迟和资源收益。
+
+或者：
+
+> 暂不引入两者，因为业务状态可以保存到数据库，按需任务环境已满足安全、性能和成本目标。
+
+不应把“更先进”“宣传启动更快”或“都支持 microVM”作为充分依据。
+
+**一句话总结：想优先解决“应用如何方便地使用沙箱”，从 OpenSandbox 开始看；想优先解决“大量有状态 Actor 如何统一运行和管理”，从 Substrate 开始看；进入高密度、有状态 microVM 场景后，把 Substrate 与 OpenSandbox + Fast Sandbox 放在同等条件下验证，再做决定。**
+
 ## 参考资料
 
-本文技术描述参考以下上游资料；为便于复核，链接固定到调研时的提交 `081ef6dc657e0bc0307367c0fd84080438e730d8`。部署时请另外核对所选版本，避免把历史文档当作最新能力清单。
+本文技术描述参考以下上游资料；为便于复核，文档链接固定到调研时的提交：Agent Substrate `081ef6dc657e0bc0307367c0fd84080438e730d8`，OpenSandbox `4d808c9802f0e8e6aac091da5158467fd5c49b3d`。这些是主分支调研快照，不等于某个发布版本的统一功能承诺。部署时请另外核对所选版本，避免把历史文档当作最新能力清单。
 
 1. [项目 README](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/README.md)
 2. [Architecture：组件、调度与生命周期](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/docs/concepts/architecture.md)
@@ -569,3 +901,11 @@ CPU 低不代表可以安全休眠：进程可能在等待模型响应、持有�
 4. [Security Overview：边界、原则与实现状态](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/docs/security/security.md)
 5. [Egress Traffic：出口协议及连接限制](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/docs/guides/egress-traffic.md)
 6. [Request Parking：暂时容量不足时的请求等待](https://github.com/agent-substrate/substrate/blob/081ef6dc657e0bc0307367c0fd84080438e730d8/docs/concepts/request-parking.md)
+7. [OpenSandbox README](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/README.md)
+8. [OpenSandbox Architecture：接口、后端与组件](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/architecture/index.md)
+9. [Fast Sandbox Integration：FastPath、Fastlet 与 CRD](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/architecture/fast-sandbox/index.md)
+10. [Fast Sandbox Checkpoints：暂停、恢复和快照](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/architecture/fast-sandbox/checkpoints.md)
+11. [Auto-Pause and Wake-on-Access：自动休眠与访问唤醒](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/guides/auto-pause-wake.md)
+12. [Credential Vault：凭证注入与恢复约束](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/guides/credential-vault.md)
+13. [Secure Container Runtime：隔离后端](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/guides/secure-container.md)
+14. [Kubernetes Deployment：部署、认证与组件限制](https://github.com/opensandbox-group/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/docs/deployment/index.md)
