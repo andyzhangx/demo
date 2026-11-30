@@ -24,6 +24,20 @@
 | **Bisti / De-Na-Zin Wilderness** | New Mexico，Farmington 以南 | 灰白坏地、黑色丘陵、蘑菇石与蛋状风化岩石 | **官方明确禁止使用无人机** | 荒原徒步、地面摄影 |
 | **Ah-Shi-Sle-Pah Wilderness** | New Mexico 西北部 | 黄灰色坏地、帽状石柱、蘑菇石与裸露岩层 | **官方明确禁止使用无人机** | 离线导航、荒原探索、地面摄影 |
 
+### AllTrails 景点／路线链接
+
+**以下页面于 2026-11-30 通过 AllTrails 站内搜索及实际页面核实。** 已区分徒步线、车辆路线、区域页和景点页；里程是页面所绘路线的长度，不是景区的固定游览距离，也不是推荐必须走完的距离。**AllTrails 上存在路线或航拍照片，不代表允许进入、车辆通行或飞无人机**；土地边界、开放情况和飞行要求仍以管理部门与 FAA 信息为准。
+
+| 景点 | AllTrails 链接 | 页面类型／里程 | 使用说明 |
+|---|---|---|---|
+| **Trona Pinnacles** | [Trona Pinnacles OHV Route](https://www.alltrails.com/trail/us/california/trona-pinnacles-ohv-route) | **越野车辆路线**，20 km 往返 | 用于研究进入石柱区域的道路与照片；**不是推荐步行 20 km**，也不等同于正文所述单程约 5 英里的进场土路长度。车辆只走合法开放道路。 |
+| **Rainbow Basin** | [Rainbow Basin Scenic Drive](https://www.alltrails.com/trail/us/california/rainbow-basin-scenic-drive)；[Owl Canyon Trail](https://www.alltrails.com/trail/us/california/owl-canyon-trail) | Scenic Drive：**车辆环线 7.6 km**；Owl Canyon：**徒步往返 5.8 km** | 两条路线都位于 Rainbow Basin Natural Area，但用途不同。核查时两页均有 **Caution** 提醒；Owl Canyon 无维护、标记不足，包含湿滑陡降和狭窄峡谷攀爬路段，不宜当作轻松景区散步。出发前核实提醒内容、道路与山洪风险。 |
+| **Alvord Desert** | [Alvord Desert Wilderness Study Area](https://www.alltrails.com/explore/parks/us/oregon/alvord-desert-wilderness-study-area) | **区域页**，不是固定徒步线 | 用于识别同名区域，不代表整个湖床、公地或私地范围。Wilderness Study Area（WSA）与法定 Wilderness 名称和管理类别不同，**不能仅凭页面名称判断能否飞行**；按实际地块向 BLM 核实。 |
+| **Bisti / De-Na-Zin** | [Bisti Badlands Trail](https://www.alltrails.com/trail/us/new-mexico/bisti-badlands-trail) | **徒步参考环线 7.7 km** | 页面位于 Bisti/De-Na-Zin Wilderness，列出 Cracked Eggs 等景观；这是一条探索线路，不代表覆盖整个保护区。无路标、部分没有明确路径，需要离线导航。**仍禁止使用无人机。** |
+| **Ah-Shi-Sle-Pah** | [Ah-Shi-Sle-Pah Trail](https://www.alltrails.com/trail/us/new-mexico/ah-shi-sle-pah-trail) | **徒步参考环线 6 km** | 页面明确说明属于无固定路径的野外探索，所画路线仅提供方向，不是维护完善的官方步道。**仍禁止使用无人机。** |
+
+Hanksville 周边的 **Long Dong Silver、Factory Butte、Bentonite Hills** 链接见[第 4 节](#4-如果-hanksville-周边还没玩完整)。区域／景点页面本次能正常显示名称与所在地，但交互地图提示浏览器无法显示，因此**没有据此确认地块边界、停车点或精确起飞点**。
+
 ## 2. 优先核查的航拍候选
 
 ### 2.1 Trona Pinnacles，加州
@@ -107,14 +121,16 @@
 
 这不是其他州的替代目的地，但值得作为比较基准：Hanksville—Caineville 一带能在相对集中的区域内看到多种外星地貌。
 
-| 地点 | 主要看点 | 规划注意 |
-|---|---|---|
-| **Moonscape Overlook** | 灰色月面、侵蚀沟壑与荒原俯瞰 | 崖边风与落差，进出土路受天气影响 |
-| **Factory Butte 周边** | 孤立台地、放射状沟壑和荒原纹理 | 遵守开放道路与当地分区规定，不擅自越野 |
-| **Long Dong Silver** | 黑灰色尖塔与荒凉背景 | 核实步行入口、停车点及土地边界，保护脆弱地形 |
-| **Bentonite Hills** | 红、紫、灰等彩色圆丘，偏“彩色火星” | 地名容易混用，不同攻略指向的具体坐标可能不同 |
+| 地点 | 主要看点 | 规划注意 | AllTrails 链接／适用范围 |
+|---|---|---|---|
+| **Moonscape Overlook** | 灰色月面、侵蚀沟壑与荒原俯瞰 | 崖边风与落差，进出土路受天气影响 | 本次未核实到匹配的 AllTrails 页面，暂不附猜测链接 |
+| **Factory Butte 周边** | 孤立台地、放射状沟壑和荒原纹理 | 遵守开放道路与当地分区规定，不擅自越野 | [Factory Butte 景点页](https://www.alltrails.com/explore/poi/us/utah/hanksville/factory-butte)（Hanksville，**不是登顶路线或停车点**） |
+| **Long Dong Silver** | 黑灰色尖塔与荒凉背景 | 核实步行入口、停车点及土地边界，保护脆弱地形 | [Long Dong Silver Spire](https://www.alltrails.com/trail/us/utah/long-dong-silver-spire)（**3.5 km 往返**，Hanksville） |
+| **Bentonite Hills** | 红、紫、灰等彩色圆丘，偏“彩色火星” | 地名容易混用，不同攻略指向的具体坐标可能不同 | [Bentonite Hills 景点页](https://www.alltrails.com/explore/poi/us/utah/torrey/bentonite-hills)（页面标注 **Torrey**；仅作同名地貌参考，**未确认与拟去点位相同**） |
 
 **这四项也不是已获准飞行点清单。** 特别是 Bentonite Hills 属于容易泛用的地貌名称，不应把普通公地上的经验套用到 Capitol Reef 国家公园内的类似地形。火星研究站附近也须尊重场地、道路和进入限制。
+
+**Moonscape Overlook：** 本次搜索 “Moonscape” 和 “Moonscape Overlook” 未能确认对应的犹他州页面；这不等于断言 AllTrails 永远没有该景点，只是不发布无法验证的链接。Factory Butte 与 Bentonite Hills 的上述链接都是景点页，不是车辆导航目的地或无人机许可地图；Bentonite Hills 仍须先确认具体位置。
 
 已有相关路线可参考：[2026 年 11 月 Utah / Arizona 环线](2026-11-slc-utah-arizona-loop.md)。该文件的既有行程安排不构成无人机授权。
 
