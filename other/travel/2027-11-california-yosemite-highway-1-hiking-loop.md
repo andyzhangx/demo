@@ -69,16 +69,25 @@ Cambria 到 Monterey 即使全线开放，也应按一整天观景安排，而�
 
 以下官方命名路线的距离与自由组合的计划里程分开列出。组合里程取决于停车位置、连接路段及折返点，不是官方固定路线长度。时间包含适量休息和拍照，但不包含长时间驾驶。
 
-| 路线 | 距离／爬升 | 计划用时 | 强度 | 看点与取舍 |
-|---|---|---|---|---|
-| **Yosemite：Columbia Rock** | 官方往返 **3.2 km**；爬升约 **300 m**（1,000 ft） | 2–3 小时 | 中等，短但爬升集中 | 俯瞰山谷、Half Dome 和 Sentinel Rock；仅在路面、天气允许时走 |
-| **Yosemite：Valley Loop 半环线** | 官方 **10.5 km**；大致平缓 | 约 4–5 小时 | 中等，主要是距离 | 巨岩、森林、河流与草甸；不必走全长 20.9 km 的完整环线 |
-| **Point Lobos 海岸步道组合** | 自由组合计划 **5–8 km**，有起伏及台阶 | 约 3–5 小时 | 简单至中等 | 海湾、柏树林、岩岸；按地图和开放情况组合，不强求所有支线 |
-| **Garrapata：Soberanes Point 海岸步道** | 自由组合计划 **2–4 km** | 约 1–2 小时 | 简单至中等 | 海岬、断崖和开阔海景；强风、暴雨时不适合 |
-| **Garrapata：Soberanes Canyon** | 当前官方开放长度单程 1.25 mi，往返约 **4 km** | 约 1.5–2.5 小时 | 中等 | 从灌木地带走进峡谷与红杉林，原路返回 |
-| **Montaña de Oro：Bluff Trail** | 按折返点计划 **4–6 km**，较平缓 | 约 1.5–3 小时 | 简单至中等 | 海崖、岩礁、浪花，适合慢走摄影；不是要求走完整条路线 |
-| **Montaña de Oro：Valencia Peak** | 往返约 **7 km**；爬升约 **400 m**，出发前以最新地图复核 | 约 3–4 小时 | 中等 | 登高看海岸线、Morro Bay 与山丘；晴朗、风不大时更值得 |
-| **可选：Devil’s Slide Trail** | 官方单程 1.3 mi；原路返回约 **4.2 km** | 约 1.5–2 小时 | 简单至中等，有坡度 | 原一号公路改建的铺装海崖步道，适合返程日短走 |
+> **AllTrails 链接于 2026-11-30 核实。** 用于查看路线地图、照片与近期评论，不代替官方关闭公告。页面绘制的路线、起终点与本文计划可能不同，因此保留原有官方／计划里程，并单列 AllTrails 里程；不要为了对齐应用里的轨迹而进入关闭路段。当前状态不代表 2027 年出行时的开放状态。
+
+| 路线 | 距离／爬升 | 计划用时 | 强度 | 看点与取舍 | AllTrails 地图／路线版本 |
+|---|---|---|---|---|---|
+| **Yosemite：Columbia Rock** | 官方往返 **3.2 km**；爬升约 **300 m**（1,000 ft） | 2–3 小时 | 中等，短但爬升集中 | 俯瞰山谷、Half Dome 和 Sentinel Rock；仅在路面、天气允许时走 | [Columbia Rock Trail](https://www.alltrails.com/trail/us/california/columbia-rock-trail)（3.7 km） |
+| **Yosemite：Valley Loop 半环线** | 官方 **10.5 km**；大致平缓 | 约 4–5 小时 | 中等，主要是距离 | 巨岩、森林、河流与草甸；不必走全长 20.9 km 的完整环线 | [Middle Valley Loop Trail](https://www.alltrails.com/trail/us/california/middle-valley-loop-trail)（9.3 km，**不同版本，仅作备选参考**） |
+| **Point Lobos 海岸步道组合** | 自由组合计划 **5–8 km**，有起伏及台阶 | 约 3–5 小时 | 简单至中等 | 海湾、柏树林、岩岸；按地图和开放情况组合，不强求所有支线 | [Point Lobos Loop](https://www.alltrails.com/trail/us/california/point-lobos-loop-trail)（10.5 km，**完整环线，当前有关闭提醒**） |
+| **Garrapata：Soberanes Point 海岸步道** | 自由组合计划 **2–4 km** | 约 1–2 小时 | 简单至中等 | 海岬、断崖和开阔海景；强风、暴雨时不适合 | [Soberanes Point and Whale Peak](https://www.alltrails.com/trail/us/california/soberanes-point-and-whale-peak)（2.6 km 环线） |
+| **Garrapata：Soberanes Canyon** | 当前官方开放长度单程 1.25 mi，往返约 **4 km** | 约 1.5–2.5 小时 | 中等 | 从灌木地带走进峡谷与红杉林，原路返回 | [Soberanes Canyon Trail](https://www.alltrails.com/trail/us/california/soberanes-canyon-trail)（4.8 km 往返） |
+| **Montaña de Oro：Bluff Trail** | 按折返点计划 **4–6 km**，较平缓 | 约 1.5–3 小时 | 简单至中等 | 海崖、岩礁、浪花，适合慢走摄影；不是要求走完整条路线 | [Montaña de Oro Bluff Trail](https://www.alltrails.com/trail/us/california/montana-de-oro-bluff-trail)（6.3 km 往返，可按计划缩短） |
+| **Montaña de Oro：Valencia Peak** | 往返约 **7 km**；爬升约 **400 m**，出发前以最新地图复核 | 约 3–4 小时 | 中等 | 登高看海岸线、Morro Bay 与山丘；晴朗、风不大时更值得 | [Valencia Peak Trail](https://www.alltrails.com/trail/us/california/valencia-peak-trail)（7.2 km 往返） |
+| **可选：Devil’s Slide Trail** | 官方单程 1.3 mi；原路返回约 **4.2 km** | 约 1.5–2 小时 | 简单至中等，有坡度 | 原一号公路改建的铺装海崖步道，适合返程日短走 | [Devil’s Slide Trail](https://www.alltrails.com/trail/us/california/devil-s-slide)（4.5 km 往返，Pedro Point 海岸路线） |
+
+**路线版本特别说明：**
+
+- **Valley Loop：** 链接对应从 Camp 4 一带出发的 **Middle Valley Loop（9.3 km）**，不是表中官方 **10.5 km 半环线**。原计划仍按 [NPS Valley Day Hikes](https://www.nps.gov/yose/planyourvisit/valleyhikes.htm) 与官方地图执行；只有决定改走另一版本时才采用该 AllTrails 轨迹。
+- **Point Lobos：** 链接为 **10.5 km 完整环线**，不是本行程的 **5–8 km 自由组合**。核查时 AllTrails 标题含 **[CLOSED]**，页面显示 Closure 提醒，因此仅作区域路线参考，**不推荐照着完整轨迹直接走**。该提示不能推断为整个保护区关闭；实际开放路段以 [California State Parks](https://www.parks.ca.gov/?page_id=571) 公告和现场标识为准，2027 年再核对。
+- **Soberanes Canyon：** AllTrails 绘制为 **4.8 km 往返**，官方当前开放长度折算约 **4 km 往返**，两者并不完全一致。仅走官方开放部分；**不要恢复旧 Rocky Ridge 环线**，也不要为走足应用里程越过封闭点。
+- **Devil’s Slide：** 这里链接的是 **Pedro Point／San Mateo 海岸的铺装步道**，不是名称相近的 San Jacinto 山地路线。
 
 ### 3.1 Yosemite：两个白天，不依赖高山道路
 
@@ -89,6 +98,8 @@ Columbia Rock 下段有时在冬季也能无雪，但这不是安全保证。NPS
 **第二天：Valley Loop 半环线。** 以连续步行、河谷和森林景观为主。使用官方地图确认起终点和返回方式；如只走一段，不默认任何位置都有接驳车。
 
 较轻松的备选包括开放的 Cook’s Meadow、Lower Yosemite Fall、Mirror Lake 接近段。Mirror Lake 往返约 3.2 km，但秋季可能水量很少，**不保证镜面倒影或充足瀑布水量**。天气不安全时可以休息，不要求每天走满。
+
+Mirror Lake 短线可参考 [AllTrails：Mirror Lake Paved Trail](https://www.alltrails.com/trail/us/california/mirror-lake-paved-trail)（页面标注 **3.5 km 往返**，起点包含接近路段，与上述约 3.2 km 的口径不同）。这不是 7.2 km 的 Mirror Lake via Valley Loop 环线。Cook’s Meadow 与 Lower Yosemite Fall 本次未加入未经核实的 AllTrails 直链，继续使用 [NPS 官方路线说明](https://www.nps.gov/yose/planyourvisit/valleyhikes.htm)。
 
 本次不把 Half Dome、Four Mile Trail、高山穿越、Tioga Road 东门通行或 Glacier Point 自驾作为行程成立的条件。
 
