@@ -2,43 +2,20 @@
 
 ## Summary
 
-On 2026-11-30, two startups of KAITO `racer-model-0` successfully loaded **Qwen/Qwen3-Coder-30B-A3B-Instruct** through RunAI Model Streamer with the Racer cache provider enabled. Both used the same actual inference image digest and GPU node.
+**Model:** Qwen/Qwen3-Coder-30B-A3B-Instruct, **56.87 GiB** of weights.
 
-| Observation | First load | Second load after user restart |
-|---|---:|---:|
-| Exact weight bytes | 61,066,575,656 | 61,066,575,656 |
-| Weight streaming to CPU | 50.06 s | **49.05 s** |
-| Effective streaming throughput | 1.136 GiB/s | **1.159 GiB/s** |
-| vLLM model-loading phase | 57.731292 s | **56.270165 s** |
-| Pod creation to Ready, including startup work/benchmark | 312 s | **302 s** |
-
-- **First-load attribution:** no pre-load metrics baseline was captured; the initial post-load test showed 16 disk hits for 16 sampled headers, but did not prove the historical full-load hit ratio.
-- **Second-load attribution:** same-daemon metrics across the broader interval showed **zero new origin fills** and a delivered-byte increment exactly equal to all model weights plus the earlier 256-byte sample. This strongly supports cache reuse, without proving an exclusively NVMe-served full load or an exact per-load byte-hit percentage.
-- **Direct NVMe/content validation:** the running Racer process opened `/dev/nvme0n1`; 4-KiB midpoint reads from all 16 shards produced **16 disk hits, zero memory hits, and zero origin fills**. All 16 sample SHA-256 values matched independent reads of the same ranges from Blob. This is a per-shard sample audit, not a full-file checksum.
-- **Slab-directory clarification:** the 258-MiB allocation under `/var/lib/racer/slabs` is not the active raw NVMe cache's model size. See section 9.2 for logical versus allocated file size and metadata caveats.
-
-**Throughput comparison — the same 56.872680-GiB model:**
-
-| Observation | Locality / cache evidence | Weight streaming time | Effective throughput (GiB/s) | Throughput / second Racer load |
+| Test | Cache locality | Streaming time | Throughput | vs. Racer second load |
 |---|---|---:|---:|---:|
-| Racer, first load — 2026-11-30 | Same-node; full-load cache attribution incomplete | 50.06 s | **1.136** | 0.98× |
-| Racer, second load — 2026-11-30 | Same-node; existing-cache reuse strongly supported | 49.05 s | **1.159** | **1.00×** |
-| DACS `zcbc2-0` — 2026-09-12 | Host-local warm; weight-data `RemoteClient=0` | 25.26 s | **2.251** | **1.94×** |
-| DACS `9gvk7-0` — 2026-09-12 | Cross-node warm; weight-data `RemoteClient=0` | 31.21 s | **1.822** | **1.57×** |
+| Racer — first load | Same-node | 50.06 s | **1.136 GiB/s** | 0.98× |
+| Racer — second load | Same-node | 49.05 s | **1.159 GiB/s** | 1.00× |
+| DACS — warm cache | Host-local | 25.26 s | **2.251 GiB/s** | **1.94×** |
+| DACS — warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | **1.57×** |
 
-DACS values are the latest historical same-model warm pair in [dacs-test-result.md](./dacs-test-result.md). Rates use exact weight bytes divided by streaming time; ratios use `49.05 / row_stream_seconds`, not rounded throughput labels. These historical DACS records do not independently restate the VM SKU for each node, and runtime/cache-tier settings were not held constant. This is **not a controlled product benchmark**; see sections 5 and 8.3.
+**Takeaway:** the recorded DACS host-local and cross-node throughput is **1.94× and 1.57×** the second Racer result. Racer's two runs are close: **1.14–1.16 GiB/s**.
 
-**Current Racer node VM SKU — network bandwidth reference, not a measured cache result:**
-
-| VM SKU | Maximum NIC count | Published aggregate VM network bandwidth | Decimal byte-rate equivalent | Binary byte-rate equivalent |
-|---|---:|---:|---:|---:|
-| `Standard_NC24ads_A100_v4` | 2 | **20,000 Mbps = 20 Gbps** | **2.500 GB/s** | **2.328 GiB/s** |
-
-The SKU was rechecked against the running workload's node label. Microsoft's [NC_A100_v4 network specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork), rechecked on 2026-11-30, defines this as the expected maximum **per-VM aggregate across all NICs**, not 20 Gbps per NIC or guaranteed application throughput. Conversion: `20,000,000,000 / 8 / 2^30 = 2.328306 GiB/s`.
-
-**Use the VM bandwidth only as network context.** Same-node NVMe cache reads do not fetch cached weights over the external network, so 2.328 GiB/s is **not a local NVMe throughput ceiling**, and the Racer/DACS streaming rates must not be presented as NIC utilization percentages. No independent local-NVMe bandwidth benchmark was performed; see section 6.
-
-**Reading guide:** sections 1–7 preserve the original first-load measurements and historical comparison, with their original evidence limits. Section 8 adds the second load; section 9 records the stronger live NVMe/content verification. All measurements are from 2026-11-30 unless another date is explicitly shown.
+- **VM network reference:** current Racer node `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)). This is a network maximum, **not an NVMe throughput ceiling** or guaranteed application rate.
+- **Cache evidence:** second-load counters support cache reuse. All 16 shard samples hit NVMe-backed disk cache without origin fills and matched Blob bytes; this is **sampling, not a full-file checksum**.
+- **Comparison limit:** Racer runs are from 2026-11-30; [DACS results](./dacs-test-result.md) are from 2026-09-12. Environments were not matched, so this is **not a controlled benchmark**. Details and attribution limits follow below.
 
 ## 1. Scope and environment
 
