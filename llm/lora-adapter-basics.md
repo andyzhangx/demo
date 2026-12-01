@@ -159,3 +159,11 @@ merged_model.save_pretrained("path/to/merged-model")
 - **未合并部署**需要基础模型和 adapter 两部分，适合共享基础模型、按请求选择 adapter。
 - **合并部署**使用一份新的完整模型，不再额外加载已合并的 adapter。
 - 不管采用哪种方式，都要确保基础 checkpoint、adapter、tokenizer 与推理框架相互兼容。
+
+## 7. KAITO LoRA 使用文档
+
+在 KAITO 中配置、加载和使用 LoRA adapter，可参考官方文档：
+
+- [KAITO LoRA Adapters 使用指南](https://kaito-project.github.io/kaito/docs/lora-adapters)
+
+具体配置及支持能力请与实际部署的 KAITO 版本和推理后端对应。
