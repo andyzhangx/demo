@@ -2,21 +2,22 @@
 
 ## Summary
 
-**Model:** Qwen/Qwen3-Coder-30B-A3B-Instruct, **56.87 GiB** of weights; exact file sizes revalidated on 2026-12-01.
+**Model:** Qwen/Qwen3-Coder-30B-A3B-Instruct, **56.87 GiB** of weights; all 16 object sizes and ETags rechecked for the latest run.
 
 | Test | Cache locality | Streaming time | Throughput | vs. latest Racer |
 |---|---|---:|---:|---:|
-| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.71× |
-| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.73× |
-| **Racer — latest, Dec 1** | Same-node | 35.59 s | **1.598 GiB/s** | 1.00× |
-| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.41× |
-| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.14× |
+| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.73× |
+| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.75× |
+| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 1.03× |
+| **Racer — latest, Dec 1, 02:31 startup** | Same-node | 36.58 s | **1.555 GiB/s** | 1.00× |
+| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.45× |
+| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.17× |
 
-**Latest result:** **35.59 s / 1.598 GiB/s**, versus the previous Racer 49.05 s: **27.4% less streaming time and 37.8% higher throughput**. Historical DACS remains **1.41× host-local / 1.14× cross-node** faster in throughput.
+**Latest result:** **36.58 s / 1.555 GiB/s**. Compared with the immediately preceding 35.59 s run, streaming took **0.99 s longer** and throughput was **2.71% lower**. Versus the older 49.05 s Racer observation, streaming time is **25.42% shorter** and throughput **34.09% higher**. Historical DACS throughput remains **1.45× host-local / 1.17× cross-node** the latest Racer rate.
 
-- **Startup:** model loading took **43.15 s**, but Pod creation → Ready took **292 s**, including compilation/warmup and an automatic benchmark phase.
-- **Verification:** the running image contains the page-cache provider; its extracted library passed **10 ABI tests in each of five configurations**. The test-only commit is not a runtime feature or automatically executed by the Dockerfile.
-- **Cache/comparison limits:** historical 16-shard samples verified NVMe-backed reads; current counters are cumulative, not per-load deltas. Image/runtime and cache conditions changed, so the improvement is **not isolated to the provider commit** and DACS is **not a controlled comparison**.
+- **Repeatability/startup:** the same image, provider library and configuration produced roughly **35–37 s streaming** and **292 s creation-to-Ready** in both latest runs. Two observations alone do not establish a statistical regression or a controlled optimization effect.
+- **Verification:** the image's page-cache provider passed **10 ABI tests in each of five configurations** during the earlier verification; these tests were not rerun or automatically executed by the Dockerfile for the latest startup.
+- **Cache/comparison limits:** the same dataplane recorded no new origin fills between inspections. Counter deltas cover a broader window than the latest load; historical DACS and older Racer images remain **uncontrolled comparisons**.
 - **VM network reference:** `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)); **not an NVMe ceiling or a measured network rate**.
 
 ## 1. Scope and environment
@@ -616,10 +617,90 @@ The runtime `.so` was copied out read-only and tested locally using the **exact 
 
 This round changed no cluster configuration, image, model cache, or source code. Local evidence includes startup logs, object metadata, runtime/image metadata, extracted-library hash/build information and five ABI test logs. Credentials and origin account/container identifiers are excluded from this report.
 
+## 12. December 1 repeat: same image, new 02:31 startup
+
+### 12.1 Identity and measurement controls
+
+This is a **new inference pod**, created at **2026-12-01 02:31:04 UTC**, not a reread of the 01:55 startup. Its inference container started at `02:31:26`; Ready transitioned at `02:35:56`. Final inspection confirmed the same new Pod UID, Ready, and **zero container restarts**.
+
+The following matched the preceding December 1 observation:
+
+- GPU node / SKU: same node, `Standard_NC24ads_A100_v4`.
+- Inference image digest: `sha256:e5173229168d85c07cce769fca5e33dfac6b5f84ee7faa405bdc310257e9e777`.
+- Mapped provider SHA256: `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`.
+- Runtime: vLLM `0.32.0+cu129`, RunAI Model Streamer `0.16.0`, PyTorch `2.13.0+cu129`, LMCache `0.5.6`.
+- Provider configuration: cache ABI enabled, `KAITO_RACER_MAX_CONCURRENCY=16`, page-count override unset.
+- Racer dataplane: same Pod UID and process lifetime, zero restarts; it was not restarted with the inference pod.
+
+Fresh Blob HEAD/property reads confirmed the same **16 shard names, sizes, ETags and last-modified timestamps**, totaling **61,066,575,656 bytes = 56.872680 GiB**. This did not download weight contents or perform new full-file checksum comparisons.
+
+### 12.2 Performance and startup timing
+
+Existing startup logs:
+
+```text
+2026-12-01 02:33:02 UTC
+[RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 36.58s, 1.6 GiB/s
+
+2026-12-01 02:33:03 UTC
+Model loading took 56.93 GiB memory and 43.886516 seconds
+
+2026-12-01 02:34:40 UTC
+init engine (profile, create kv cache, warmup model) took 96.36 s (compilation: 44.70 s)
+```
+
+```text
+Effective CPU-stream throughput = 61,066,575,656 / 2^30 / 36.58
+                                = 1.554748 GiB/s = 1.669398 GB/s
+
+vs. previous 35.59 s: +0.99 s, +2.78% streaming time, -2.71% throughput
+vs. older 49.05 s:    -25.42% streaming time, +34.09% throughput
+```
+
+| Measurement | Previous 01:55 startup | Latest 02:31 startup |
+|---|---:|---:|
+| RunAI CPU streaming | 35.59 s | **36.58 s** |
+| vLLM model loading, including streaming | 43.153926 s | **43.886516 s** |
+| Subsequent engine initialization | 96.10 s | **96.36 s** |
+| `torch.compile`, included in engine initialization | 45.03 s | **44.70 s** |
+| Automatic benchmark/drain phase | 70.1 s | **70.4 s** |
+| Container started → Ready | 269 s | **270 s** |
+| Pod created → Ready | 292 s | **292 s** |
+
+The latest benchmark's measured request window was **65.5 s**, within its **70.4 s** phase. All benchmark activity was initiated by the application's existing startup lifecycle, not this inspection. The table contains nested timers and must not be summed indiscriminately.
+
+The two same-image runs remain near **1.55–1.60 GiB/s**. The latest 2.71% throughput difference alone does not establish a regression. Relative to historical DACS, latest Racer throughput is **30.95% lower than host-local** and **14.68% lower than cross-node**; these historical comparisons remain uncontrolled.
+
+### 12.3 Cache evidence: deltas across the two inspections
+
+The dataplane retained the **same UID and zero restarts**, allowing its counters to be compared with the earlier post-load snapshot:
+
+| Counter | Increase between snapshots |
+|---|---:|
+| `racer_requests_total` | 3,609 |
+| `racer_delivery_bytes_total` | **61,569,892,136** |
+| `racer_disk_hits_total` | **3,678** |
+| `racer_memory_hits_total` | 1 |
+| `racer_origin_fills_total` | **0** |
+| `racer_peer_hits_total` | 0 |
+| `racer_request_errors_total` | **0** |
+
+Model payload residency remains **61,066,575,656 bytes** on the NVMe-backed cache. Delivered bytes increased by **1.008242×** one model's file size: an excess of **480 MiB**, or **30 × 16 MiB pages / approximately 0.824%**. This is compatible with a full cached model load plus a small amount of additional range/page traffic; the exact cause of the excess is not proven.
+
+**These deltas cover the interval between inspections, not an isolated 36.58-second loading window.** Other diagnostic pods exist on the node. They support warm same-node cache reuse and no recorded new origin fills, but do not establish a precise per-load hit ratio, physical SSD bandwidth, or attribution of every extra byte. Do not divide the aggregate delivery delta by 36.58 s as a measured bandwidth.
+
+### 12.4 Interpretation and limits
+
+- The **provider-local page cache is per process**: rebuilding the inference pod does not preserve it. Its default approximately **1 GiB** capacity also cannot retain the whole **56.87 GiB** model. Local reuse of overlapping reads is different from the persistent-on-node Racer NVMe cache, which survived this restart.
+- A second inference startup therefore should not be assumed to load the entire model from the previous process's RAM. Disk-hit increases support continued use of the backing-cache path.
+- Startup remains **292 s**; compilation still took **44.70 s** and the benchmark/drain phase **70.4 s**. The pod has no dedicated persistent mount at `/root/.cache/vllm`; the logs confirm compilation work occurred again, but do not explain every second of startup.
+- This comparison holds image/library/provider settings constant, unlike the earlier old/new-image comparison. It still lacks repeated controlled runs, isolated counter windows and a page-cache-disabled control, so it does not prove the optimization's causal contribution or a statistically significant regression.
+- This inspection initiated **no pod restart, cache flush/prewarm, weight-range probe, model reload, new inference benchmark or cluster configuration change**. Existing state/logs/diagnostics and Blob metadata only were read. No new actual-image ABI tests were run in this repeat; section 11 retains the earlier verification.
+
 ## Bottom line
 
-**Latest Racer: 56.87 GiB streamed in 35.59 seconds, or 1.598 GiB/s**—37.8% higher throughput than the previous 49.05-second observation. Pod creation to Ready still took **292 seconds**, including compilation/warmup and the automatic benchmark phase.
+**Latest Racer: 56.87 GiB streamed in 36.58 seconds, or 1.555 GiB/s**. The preceding same-image startup took **35.59 seconds / 1.598 GiB/s**: the two observations are close, with **292 seconds creation-to-Ready** in both cases. Compared with the older 49.05-second Racer result, latest throughput is **34.09% higher**.
 
-**The page-cache provider is deployed and functionally verified:** the actual image library passed 10 ABI tests under each of five configurations. The test-only commit is not a runtime feature and is not automatically executed by the current Dockerfile; exact image-to-Git provenance remains unverified.
+**Deployment and cache evidence remain consistent:** the same previously ABI-verified provider library is mapped, the same dataplane retained the full model cache, and no new origin fills were recorded between snapshots. Its per-process page cache does not survive inference-pod recreation. Counter deltas span a broader interval than the load itself, and exact image-to-Git provenance remains unverified.
 
-**Cache evidence and comparison limits remain separate:** historical all-shard samples verified NVMe-backed reads; current cumulative counters and residency support warm-cache use without quantifying this load's tier split. Historical DACS remains faster at **2.251 GiB/s host-local / 1.822 GiB/s cross-node**, but differing runtimes and cache conditions prevent a controlled ranking or attributing the full improvement solely to the provider change.
+**Historical DACS still reports higher rates: 2.251 GiB/s host-local / 1.822 GiB/s cross-node**, or **1.45× / 1.17×** the latest Racer throughput. Differing runtimes, cache conditions and incomplete controls prevent attributing the whole old/new improvement solely to the provider change or treating these observations as a controlled system ranking.
