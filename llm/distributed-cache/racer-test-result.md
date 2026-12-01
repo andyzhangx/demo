@@ -6,17 +6,22 @@
 
 | Test | Cache locality | Streaming time | Throughput | vs. latest Racer |
 |---|---|---:|---:|---:|
-| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.70× |
-| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.72× |
-| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 0.99× |
-| Racer — Dec 1, 02:31 startup | Same-node | 36.58 s | **1.555 GiB/s** | 0.96× |
-| **Racer — latest, Dec 1, 03:31 startup (8 CPU / 64 concurrency)** | Same-node | **35.18 s** | **1.617 GiB/s** | 1.00× |
-| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.39× |
-| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.13× |
+| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.91× |
+| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.93× |
+| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 1.29× |
+| Racer — Dec 1, 02:31 startup | Same-node | 36.58 s | **1.555 GiB/s** | 1.25× |
+| Racer — Dec 1, 03:31 (CPU request/limit 100m/8, concurrency 64, pages 64) | Same-node | 35.18 s | **1.617 GiB/s** | 1.30× |
+| Racer — Dec 1, 08:40 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 41.57 s | **1.368 GiB/s** | 1.10× |
+| Racer — Dec 1, 09:00 (CPU request/limit 4/8, concurrency 64, pages 256) | Same-node | 44.34 s | **1.283 GiB/s** | 1.03× |
+| **Racer — latest, Dec 1, 09:27 (CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node | 45.76 s | **1.243 GiB/s** | 1.00× |
+| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.81× |
+| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.47× |
 
-**Latest result:** **35.18 s / 1.617 GiB/s**, with **`racer-object` CPU limit changed from 2 to 8** and **`KAITO_RACER_MAX_CONCURRENCY` changed from 16 to 64**. Throughput is **3.98% higher** than the preceding 36.58 s run and **1.17% higher** than the 35.59 s run. This single combined-setting observation does not establish a significant or causal improvement; see section 14.
+**Latest result:** **45.76 s / 1.243 GiB/s** in a new **09:27 startup**. The page-cache override was removed from both the Pod and actual EngineCore, restoring the verified provider default of **64 pages / 1 GiB nominal**. Sidecar CPU request/limit **4/8** and provider concurrency **64** stayed unchanged. Returning to 64 pages did not restore the earlier loading speed; see sections 15–16.
 
-- **Startup:** model loading took **42.67 s**, engine initialization **96.88 s**, and creation-to-Ready **298 s** (previous two runs: 292 s). Faster weight streaming did not shorten overall startup.
+**Parameter chronology:** section 14 changed CPU limit **2 → 8** and concurrency **16 → 64**; 08:40 changed the sidecar CPU request **100m → 4** while pages remained **64**; 09:00 changed effective pages **64 → 256**; 09:27 restored **256 → 64**. At fixed CPU request/limit 4/8 and provider concurrency 64, the observed **64 → 256 → 64** sequence took **41.57 → 44.34 → 45.76 s**. This does not support attributing the slowdown solely to larger cache capacity.
+
+- **Startup:** latest model loading took **53.01 s**, subsequent engine initialization **97.99 s**, and creation-to-Ready **302 s** (09:00: 302 s; 08:40: 303 s; 03:31: 298 s). Streaming time alone does not determine overall startup.
 - **Verification:** the image's page-cache provider passed **10 ABI tests in each of five configurations** during the earlier verification; these tests were not rerun or automatically executed by the Dockerfile for the latest startup.
 - **Cache/comparison limits:** the same dataplane recorded no new origin fills between inspections. Counter deltas cover a broader window than the latest load; historical DACS and older Racer images remain **uncontrolled comparisons**.
 - **VM network reference:** `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)); **not an NVMe ceiling or a measured network rate**.
@@ -860,10 +865,160 @@ The cache still reported **61,066,575,656 bytes** resident. Delivery increased b
 
 Historical DACS remains **2.251 GiB/s host-local / 1.822 GiB/s cross-node**, approximately **1.39× / 1.13×** this tuned Racer rate. Those observations are not controlled product comparisons. This inspection/publication initiated **no pod restart, model reload, cache flush/prewarm, new inference benchmark, or cluster configuration change**, and did not rerun the earlier ABI tests.
 
+## 15. December 1 follow-up: CPU request 100m → 4, then page cache 64 → 256
+
+These are observations of existing successful startups, not new benchmarks initiated by this investigation. Inspection was read-only: no Pod restart, model reload, cache warm-up/flush, or cluster configuration change. The two follow-ups below separate the **sidecar CPU request change** from the later **effective provider page-cache change**.
+
+### 15.1 Actual parameter changes
+
+| Setting | 03:31 startup (§14) | 08:40 startup | 09:00 startup |
+|---|---|---|---|
+| `racer-object` CPU request | 100m | **4** | 4 |
+| `racer-object` CPU limit | 8 | 8 | 8 |
+| `racer-object` memory request / limit | 128Mi / 512Mi | 128Mi / 512Mi | 128Mi / 512Mi |
+| `KAITO_RACER_MAX_CONCURRENCY` | 64 | 64 | 64 |
+| `KAITO_RACER_PAGE_CACHE_PAGES`, Pod and EngineCore | Unset: fallback 64 | **Unset: fallback 64, not 256** | **256, explicitly set** |
+| Nominal provider page-cache capacity, 16 MiB/page | 1 GiB | 1 GiB | **4 GiB** |
+| Main-container CPU/memory requests and limits | Unset | Unset | Unset |
+
+The earlier **CPU limit 2 → 8 / concurrency 16 → 64** change belongs to section 14; it was not changed again in these follow-ups. The 08:40 run only shows the CPU request increase among the listed tuning parameters. Despite a controller-source change to inject 256 pages, the variable was still absent from both the Pod and actual EngineCore environment at 08:40. **Do not label that run a 256-page experiment.** At 09:00, both environments explicitly contained `KAITO_RACER_PAGE_CACHE_PAGES=256`. Compared with 08:40, resources matched for every container and this was the only container-environment difference.
+
+The inference image digest remained `sha256:e5173229168d85c07cce769fca5e33dfac6b5f84ee7faa405bdc310257e9e777`; the mapped provider library SHA256 remained `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`. The same binary supports the environment override, so an unchanged hash does not mean the override was ineffective. The GPU node/SKU (`Standard_NC24ads_A100_v4`) and runtime versions were unchanged. All 16 model object sizes, ETags, and last-modified timestamps matched across these inspections; metadata equality is not a full-content checksum.
+
+Nominal page-cache capacity is per process, not an RSS limit or proof that every page slot was occupied. The main container's absent CPU/memory requests were already documented before section 14, not newly removed in either follow-up.
+
+### 15.2 Measured loading and startup performance
+
+All startup timestamps are UTC on December 1, 2026. Throughput uses **61,066,575,656 bytes / 2^30 = 56.872680463 GiB**, not the tensor-only index size or the model-loading memory-consumption figure.
+
+| Measurement | 03:31 startup | 08:40 startup | 09:00 startup |
+|---|---:|---:|---:|
+| RunAI streaming into CPU memory | 35.18 s | **41.57 s** | **44.34 s** |
+| Effective CPU-stream throughput | 1.616620 GiB/s | **1.368118 GiB/s** | **1.282650 GiB/s** |
+| Decimal throughput | 1.735832 GB/s | 1.469006 GB/s | 1.377234 GB/s |
+| vLLM model loading, includes streaming | 42.666688 s | 48.915964 s | 51.890448 s |
+| Subsequent engine initialization | 96.88 s | 98.21 s | 97.21 s |
+| Compilation, included in engine initialization | 45.20 s | 45.97 s | 45.40 s |
+| Pod created | 03:31:41 | 08:40:54 | 09:00:10 |
+| Inference container started | 03:31:57 | 08:41:16 | 09:00:32 |
+| Pod Ready | 03:36:39 | 08:45:57 | 09:05:12 |
+| Creation-to-Ready | 298 s | 303 s | 302 s |
+| Container-to-Ready | 282 s | 281 s | 280 s |
+
+Both follow-up Pods were Ready with zero inference-container restarts at their inspections. Nested timers must not be added as independent startup phases.
+
+- **08:40 versus 03:31:** streaming took **6.39 s / 18.16% longer** and effective throughput was **15.37% lower**. The increased CPU request does not establish a causal slowdown; requests affect placement/admission and CPU weight under competition, not a guaranteed speedup.
+- **09:00 versus 08:40 (closest parameter comparison):** streaming took **2.77 s / 6.66% longer** and throughput was **6.25% lower** after the effective page count changed 64 → 256. vLLM loading increased by **2.974484 s**, but creation-to-Ready decreased by one second. Streaming performance alone does not determine total startup time.
+- **09:00 versus 03:31:** streaming took **9.16 s / 26.04% longer**, and throughput was **20.66% lower**. This comparison also changes the CPU request and is less closely matched.
+- Historical DACS host-local/cross-node rates are **1.76× / 1.42×** the 09:00 Racer rate. These historical observations are not controlled product benchmarks.
+
+### 15.3 Cache and resource evidence
+
+The Racer dataplane kept the same Pod UID and zero restarts across the three inspections. Its reported resident model bytes stayed **61,066,575,656**.
+
+| Counter increase | 03:40 → 08:46 inspection interval | 08:46 → 09:08 inspection interval |
+|---|---:|---:|
+| Requests | 3,610 | 3,607 |
+| Delivery bytes | 61,586,669,352 | 61,536,337,704 |
+| Delivery above one model's file size | 496 MiB | 448 MiB |
+| Disk hits | 3,679 | 3,677 |
+| Memory hits | 1 | 0 |
+| Origin fills | **0** | **0** |
+| Request errors | **0** | **0** |
+
+These **broad inspection-interval deltas are not isolated 41.57-second or 44.34-second loading windows**. They support reuse of the populated local cache without recorded origin fills, but cannot establish a precise per-load hit ratio, disk-only service, physical NVMe bandwidth, or exclusive attribution of additional traffic. They are backend/dataplane counters, **not provider-local page-cache hit metrics**. There is no demonstrated large backend-request reduction, but nonisolated intervals prevent exact attribution. Diagnostic Blob HEAD requests were metadata-only and separate from origin-fill counters.
+
+At the captured cAdvisor snapshots, `racer-object` had **zero CPU-throttled periods and zero throttled seconds** (333 CFS periods for 08:40; 360 for 09:00). The main container had no CPU quota and no recorded cgroup OOM events. These are cumulative snapshots, not load-window traces, and do not rule out transient CPU scheduling or I/O contention.
+
+The main-container cgroup lifetime memory peak increased **41.404 → 44.461 GiB**, approximately **+3.057 GiB**. This is consistent with the direction and scale of the configured cache expansion, but includes loading, initialization and the existing startup benchmark. It is **not exact provider-cache allocation, an isolated loading peak, or GPU memory usage**.
+
+### 15.4 Interpretation and next experiment
+
+**The 256-page setting reached the workload, and this single observed load did not improve.** Do not conclude that a larger cache universally causes slower loading: there were no randomized/interleaved repeats or isolated loading-window traces. The 08:40 slowdown occurred while the provider still used 64 pages and must not be attributed to the 256-page setting.
+
+Before increasing memory further, compare **64 → 256 → 64 pages**, with at least three observations per setting, keeping CPU request/limit **4/8**, provider concurrency **64**, image/model/node, and backend cache state fixed. Record provider page-cache hits/misses/evictions, backend request/byte deltas, CPU/allocation/GC behavior, and NVMe latency/throughput specifically during each loading window. No rollback or deployment was performed by this inspection.
+
+The earlier ABI-test results remain historical; no ABI tests were rerun in these follow-ups. Raw Pod specifications, runtime inspection files and credentials remain local and are not published with this report.
+
+## 16. December 1 latest startup: page cache restored from 256 to 64
+
+### 16.1 Scope and finding
+
+Read-only live inspection found a **new 09:27 startup**, not the previously inspected 09:00 Pod. The current Pod was created at **09:27:11 UTC**, inference container started **09:27:32**, and Ready transitioned at **09:32:13**. Creation-to-Ready was **302 s**; inference-container-to-Ready **281 s**. Initial and final snapshots agree on Pod identity, Ready=True and zero restarts for all three containers. The new startup happened before inspection; this analysis did not trigger it.
+
+**The page-cache override has been removed: actual EngineCore PID 210 has `KAITO_RACER_PAGE_CACHE_PAGES` unset, so the verified unchanged provider uses its default 64 pages (nominal 1 GiB), not the preceding 256 pages (4 GiB). CPU stream time is 45.76 s, slower than both prior observations.**
+
+No restart, model reload, prewarm, cache flush, benchmark invocation, or cluster modification was performed. Existing startup benchmark output was read only. Raw infrastructure evidence and credentials are not published.
+
+### 16.2 Exact current configuration and comparison
+
+| Setting | Earlier 03:31 run | 08:40 run | 09:00 run | Current 09:27 run |
+|---|---|---|---|---|
+| `racer-object` CPU request / limit | 100m / 8 | 4 / 8 | 4 / 8 | **4 / 8** |
+| `racer-object` memory request / limit | 128Mi / 512Mi | 128Mi / 512Mi | 128Mi / 512Mi | **128Mi / 512Mi** |
+| Provider max concurrency | 64 | 64 | 64 | **64** |
+| Page-cache environment in Pod/EngineCore | Unset | Unset | 256 | **Unset** |
+| Effective provider cache capacity | 64 pages / 1 GiB | 64 pages / 1 GiB | 256 pages / 4 GiB | **64 pages / 1 GiB** |
+
+Across 09:00 and 09:27, all container resources, images, commands and arguments match; the only container environment change is removal of `KAITO_RACER_PAGE_CACHE_PAGES=256`. Main-container CPU/memory requests and limits remain unset, with one GPU requested/limited. EngineCore has `KAITO_RACER_MAX_CONCURRENCY=64`, Azure cache provider enabled, and the expected mapped provider library. `RUNAI_STREAMER_CONCURRENCY`, `RUNAI_STREAMER_CHUNK_BYTESIZE`, and `RUNAI_STREAMER_MEMORY_LIMIT` are all unset; provider concurrency 64 must not be mislabeled as an explicit RunAI concurrency override.
+
+Same GPU node and SKU (`Standard_NC24ads_A100_v4`), inference image digest `sha256:e5173229168d85c07cce769fca5e33dfac6b5f84ee7faa405bdc310257e9e777`, and provider SHA256 `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`. Versions match: vLLM 0.32.0+cu129, RunAI Model Streamer 0.16.0, PyTorch 2.13.0+cu129, LMCache 0.5.6. Controls matching does not prove isolation from other node/storage activity.
+
+### 16.3 Model denominator, timings and normalized comparison
+
+Blob HEAD-only checks reconfirmed all 16 model shard names, sizes, ETags and last-modified timestamps against the preceding inspection. Total **61,066,575,656 bytes = 56.8726804629 GiB**; 18,867 weights. This is metadata identity, not a full-content checksum. The index's tensor-only total of 61,064,245,248 bytes omits safetensors headers and is not the selected file-byte denominator. The vLLM **56.93 GiB memory** figure is memory consumption, not file size.
+
+```text
+2026-12-01T09:29:18.683481695Z [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 45.76s, 1.2 GiB/s
+2026-12-01T09:29:20.317255145Z Model loading took 56.93 GiB memory and 53.005187 seconds
+2026-12-01T09:30:58.337148394Z init engine (profile, create kv cache, warmup model) took 97.99 s (compilation: 45.81 s)
+```
+
+Normalized effective stream throughput = `61,066,575,656 / 2^30 / 45.76` = **1.242847 GiB/s = 1.334497 GB/s**. RunAI streaming is nested within model loading; compilation is nested within subsequent engine initialization. Do not add these nested timers as independent phases.
+
+| Observation | CPU stream | Effective GiB/s | vLLM model loading | Subsequent engine init |
+|---|---:|---:|---:|---:|
+| Earlier Dec 1 03:31, 64 pages, request 100m | 35.18 s | 1.617 | 42.666688 s | 96.88 s |
+| Dec 1 08:40, 64 pages, request 4 | 41.57 s | 1.368 | 48.915964 s | 98.21 s |
+| Dec 1 09:00, 256 pages, request 4 | 44.34 s | 1.283 | 51.890448 s | 97.21 s |
+| **Dec 1 09:27, 64 pages, request 4** | **45.76 s** | **1.243** | **53.005187 s** | **97.99 s** |
+| Historical DACS host-local | 25.26 s | 2.251 | — | — |
+| Historical DACS cross-node | 31.21 s | 1.822 | — | — |
+
+- Versus 09:00: **+1.42 s / +3.20%** streaming time; **-3.10%** throughput. Model loading +1.114739 s. Creation-to-Ready remains 302 s.
+- Versus same-settings 08:40 observation: **+4.19 s / +10.08%** streaming time; **-9.16%** throughput.
+- Versus the earlier 35.18 s run: **+10.58 s / +30.07%** streaming time; **-23.12%** throughput. Sidecar CPU request differs (100m versus 4), so this is not a one-variable comparison.
+- Historical DACS host-local/cross-node effective throughput is **1.812× / 1.466×** current Racer. Historical DACS comparisons are not controlled product benchmarks.
+
+### 16.4 Cache and CPU/memory evidence
+
+The Racer dataplane Pod retains the same UID and zero restarts across 09:08 and this inspection. Backend counters over that broad inspection interval changed as follows:
+
+| Counter | Delta |
+|---|---:|
+| Requests | 3,609 |
+| Delivery bytes | 61,569,892,136 |
+| Disk hits | 3,679 |
+| Memory hits | 0 |
+| Origin fills | **0** |
+| Request errors | **0** |
+
+Disk-resident cache payload remains **61,066,575,656 bytes**. Delivery grew by one model plus **480 MiB**. These support reuse of the populated local cache without recorded origin fills/errors. They are **not an isolated 45.76-second load window**, a precise cache-hit ratio, provider-local cache metrics, or measured physical NVMe bandwidth. Counters operate at different granularities; disk hits exceeding request count is not a valid hit-ratio formula. Do not divide broad-interval delivered bytes by the stream timer as measured bandwidth.
+
+Main-container lifetime cgroup peak is **44,474,335,232 bytes = 41.419952 GiB**, down from **44.460995 GiB** in the 256-page Pod (about **3.041 GiB** lower), close to the prior 64-page run's 41.404 GiB. This direction/scale is consistent with the nominal cache-capacity reduction, not a direct measurement of provider occupancy. Peaks include initialization and the workload's existing startup benchmark, not only weight loading; they are host/container memory, not GPU memory. No OOM events.
+
+Current sidecar cumulative cAdvisor values are **385 CFS periods, zero throttled periods, zero throttled seconds**, and 17.680728 CPU-seconds used. These are lifetime snapshots, not load-window traces. Main-container cgroup has unlimited CPU quota (`max 100000`), CPU weight 1, and no throttling recorded. Absence of quota throttling does not exclude CPU scheduling contention, low share under contention, memcpy/GC, storage latency, or other node activity. No load-window node CPU trace was collected, so neither CPU nor NVMe/NIC is established as the bottleneck.
+
+### 16.5 Interpretation
+
+The observed sequence at sidecar CPU request/limit 4/8 and provider concurrency 64 is **64 pages → 256 pages → 64 pages**, with stream times **41.57 → 44.34 → 45.76 s**. Returning to 64 pages did **not** restore the earlier time. Therefore the earlier slowdown cannot responsibly be attributed solely to the 256-page cache. Sequential drift/run-to-run variation or another uncontrolled factor is plausible, but not diagnosed. There is only one 256-page observation and two sequential 64-page observations; this is not a replicated randomized experiment or evidence of statistical significance.
+
+Before further tuning, obtain multiple interleaved repetitions with fixed image/model/node, requests/limits, provider concurrency and backend cache state, capturing aligned provider cache hit/miss/eviction, backend requests/bytes, CPU utilization/throttling/scheduling, and NVMe latency/throughput. No such experiment or rollback was performed here.
+
 ## Bottom line
 
-**Latest Racer: 56.87 GiB streamed in 35.18 seconds, or 1.617 GiB/s**, after changing **`racer-object` CPU limit 2 → 8** and **`KAITO_RACER_MAX_CONCURRENCY` 16 → 64**. Throughput is **3.98% higher** than the immediately preceding 36.58-second run and **1.17% higher** than the earlier 35.59-second run. Creation-to-Ready was **298 seconds**, versus 292 seconds for both baselines.
+**Latest Racer: 56.87 GiB streamed in 45.76 seconds, or 1.243 GiB/s**, with **64 provider pages (1 GiB nominal)**, sidecar CPU request/limit **4/8**, and provider concurrency **64**. The effective page-cache sequence **64 → 256 → 64** yielded **41.57 → 44.34 → 45.76 seconds**. Reverting the override did not restore earlier performance, so attributing the slowdown solely to the larger cache is unsupported. Only one 256-page observation and two sequential 64-page observations exist at these resource settings; repeated interleaved measurements are needed.
 
-The same image/provider and populated dataplane cache were retained, with no new origin fills recorded across the inspection interval. Main-container CPU/memory requests were already absent in both baselines, not newly removed for this test. **One combined-setting run does not establish a significant gain or isolate each parameter's contribution.**
+The earlier **35.18-second / 1.617-GiB/s** result remains valid for CPU request/limit **100m/8**, concurrency **64**, and **64 pages**. Do not mix the later CPU-request change with the page-cache changes, or mislabel the 08:40 run as a 256-page experiment.
 
-Historical DACS rates remain **2.251 GiB/s host-local / 1.822 GiB/s cross-node**, or **1.39× / 1.13×** latest Racer. Different runtimes, cache conditions and incomplete controls preclude treating these observations as a controlled system ranking.
+The populated same-node Racer cache continued to record no new origin fills across the inspection intervals. These counters do not measure physical NVMe bandwidth or provider-local page-cache hit rates. Historical DACS host-local/cross-node rates remain **1.81× / 1.47×** the latest Racer rate, but are not controlled product comparisons. No restart, rollback, cache flush or new benchmark was initiated during these inspections.
