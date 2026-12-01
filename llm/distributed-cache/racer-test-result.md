@@ -2,20 +2,22 @@
 
 ## Summary
 
-**Model:** Qwen/Qwen3-Coder-30B-A3B-Instruct, **56.87 GiB** of weights.
+**Model:** Qwen/Qwen3-Coder-30B-A3B-Instruct, **56.87 GiB** of weights; exact file sizes revalidated on 2026-12-01.
 
-| Test | Cache locality | Streaming time | Throughput | vs. Racer second load |
+| Test | Cache locality | Streaming time | Throughput | vs. latest Racer |
 |---|---|---:|---:|---:|
-| Racer — first load | Same-node | 50.06 s | **1.136 GiB/s** | 0.98× |
-| Racer — second load | Same-node | 49.05 s | **1.159 GiB/s** | 1.00× |
-| DACS — warm cache | Host-local | 25.26 s | **2.251 GiB/s** | **1.94×** |
-| DACS — warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | **1.57×** |
+| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.71× |
+| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.73× |
+| **Racer — latest, Dec 1** | Same-node | 35.59 s | **1.598 GiB/s** | 1.00× |
+| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.41× |
+| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.14× |
 
-**Takeaway:** the recorded DACS host-local and cross-node throughput is **1.94× and 1.57×** the second Racer result. Racer's two runs are close: **1.14–1.16 GiB/s**.
+**Latest result:** **35.59 s / 1.598 GiB/s**, versus the previous Racer 49.05 s: **27.4% less streaming time and 37.8% higher throughput**. Historical DACS remains **1.41× host-local / 1.14× cross-node** faster in throughput.
 
-- **VM network reference:** current Racer node `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)). This is a network maximum, **not an NVMe throughput ceiling** or guaranteed application rate.
-- **Cache evidence:** second-load counters support cache reuse. All 16 shard samples hit NVMe-backed disk cache without origin fills and matched Blob bytes; this is **sampling, not a full-file checksum**.
-- **Comparison limit:** Racer runs are from 2026-11-30; [DACS results](./dacs-test-result.md) are from 2026-09-12. Environments were not matched, so this is **not a controlled benchmark**. Details and attribution limits follow below.
+- **Startup:** model loading took **43.15 s**, but Pod creation → Ready took **292 s**, including compilation/warmup and an automatic benchmark phase.
+- **Verification:** the running image contains the page-cache provider; its extracted library passed **10 ABI tests in each of five configurations**. The test-only commit is not a runtime feature or automatically executed by the Dockerfile.
+- **Cache/comparison limits:** historical 16-shard samples verified NVMe-backed reads; current counters are cumulative, not per-load deltas. Image/runtime and cache conditions changed, so the improvement is **not isolated to the provider commit** and DACS is **not a controlled comparison**.
+- **VM network reference:** `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)); **not an NVMe ceiling or a measured network rate**.
 
 ## 1. Scope and environment
 
@@ -483,10 +485,141 @@ It does **not** constitute a complete 56.87-GiB byte-for-byte audit or prove tha
 
 The local investigation retained application logs, pod snapshots, open-FD and FD-info output, hardware diagnostics, before/after metrics, per-shard offsets and hashes, block statistics, and the probe script. Credentials and origin account/container identifiers are intentionally not reproduced in this document.
 
+## 10. December 1 load: page-cache provider deployed
+
+### 10.1 Scope and environment
+
+This inspection observed another existing startup of `default/racer-model-0`; it did **not** restart the pod, flush/prewarm caches, reload model weights, or initiate a production benchmark. Reads were limited to logs/status, diagnostic metrics, runtime metadata, and Blob **HEAD/get-properties** requests. The benchmark below was already part of the application startup lifecycle.
+
+| Item | Observation |
+|---|---|
+| Observation date | 2026-12-01 UTC |
+| Model / shards | Same Qwen3-Coder-30B-A3B-Instruct, 16 safetensors files |
+| Current combined file bytes | **61,066,575,656 bytes = 56.872680 GiB**, freshly verified from all 16 object metadata records |
+| Placement | Inference and Racer dataplane share a `Standard_NC24ads_A100_v4` node |
+| Inference image tag | `andyzhangx/kaito-vllm-racer:0.13.0-racer` |
+| Actual image digest | `sha256:e5173229168d85c07cce769fca5e33dfac6b5f84ee7faa405bdc310257e9e777` |
+| Actual runtime versions | vLLM `0.32.0+cu129`; RunAI Model Streamer `0.16.0`; PyTorch `2.13.0+cu129`; LMCache `0.5.6` |
+| Pod lifecycle | Created `01:55:31`; inference container started `01:55:54`; Ready `02:00:23`; zero container restarts |
+| Provider settings | Cache ABI enabled; `KAITO_RACER_MAX_CONCURRENCY=16`; page-cache size not explicitly overridden |
+
+The reused image tag is **not** a vLLM version guarantee. This digest differs from the November 30 report. The current Racer dataplane also has a newer process lifetime, beginning November 30 at `18:46:06 UTC`, before this model load, with zero restarts.
+
+The index's `metadata.total_size` is **61,064,245,248 tensor bytes**, not the complete safetensors file size. The throughput denominator remains the **61,066,575,656 file bytes** above. Matching sizes do not constitute a fresh full-file checksum comparison.
+
+### 10.2 Loading and startup timing
+
+Relevant existing logs:
+
+```text
+2026-12-01 01:57:31 UTC
+[RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 35.59s, 1.6 GiB/s
+
+2026-12-01 01:57:32 UTC
+Model loading took 56.93 GiB memory and 43.153926 seconds
+
+2026-12-01 01:59:08 UTC
+init engine (profile, create kv cache, warmup model) took 96.10 s (compilation: 45.03 s)
+```
+
+```text
+CPU-stream throughput = 61,066,575,656 / 2^30 / 35.59
+                      = 1.597996 GiB/s = 1.715835 GB/s
+
+Throughput improvement over previous Racer = 49.05 / 35.59 - 1 = 37.82%
+Streaming-time reduction                  = 1 - 35.59 / 49.05 = 27.44%
+```
+
+| Measurement | Duration | Scope |
+|---|---:|---|
+| RunAI streaming into CPU memory | **35.59 s** | Main throughput comparison metric |
+| vLLM model loading | **43.153926 s** | Includes streaming and model-loading work; do not add these two timers |
+| Subsequent engine initialization | **96.10 s** | Profiling, KV cache allocation, compilation and warmup |
+| `torch.compile` | **45.03 s** | Included in engine initialization, not an additional 45 seconds |
+| Automatic benchmark/drain phase | **70.1 s** | Its measured request window was 65.2 s, despite a 60 s configured duration |
+| Container started → Ready | **269 s** | `01:55:54` → `02:00:23` |
+| Pod created → Ready | **292 s** | `01:55:31` → `02:00:23`, including earlier startup overhead |
+
+The broader model-loading timer improved from **56.270165 s to 43.153926 s (23.3% shorter)**. Streaming accounts for only **12.2%** of creation-to-Ready time. End-to-end startup improvements also require examining compilation, warmup and the automatic benchmark/readiness lifecycle; nested timers must not be added together.
+
+The logged `56.93 GiB memory` is **not** the file-byte denominator. These rates are application-level CPU streaming, not physical NVMe bandwidth, NIC utilization, GPU-only copy speed or inference token throughput.
+
+### 10.3 Current cache evidence
+
+Hardware diagnostics still show an active **raw Microsoft NVMe Direct Disk** backend and no active RDMA rails. Model-cache disk residency is **61,066,575,656 bytes**, matching the freshly verified weight-file total. EngineCore PID 210 maps the provider library verified in section 11.
+
+| Post-load cumulative metric | Value |
+|---|---:|
+| `racer_memory_hits_total` | 65,899 |
+| `racer_disk_hits_total` | 99,243 |
+| `racer_peer_hits_total` | 0 |
+| `racer_origin_fills_total` | 0 |
+| `racer_request_errors_total` | 0 |
+| `racer_delivery_bytes_total` | 1,736,539,328,600 |
+
+These observations support an already populated same-node cache path, with **no origin fills recorded in the current dataplane counter lifetime**. However, there was **no pre-load snapshot**: these are not deltas for this single load. Do not divide cumulative delivery bytes by 35.59 s or infer its exact memory/disk hit split. A disk-cache hit is also not a direct measurement of physical SSD I/O.
+
+Unlike the earlier November 30 validation, this round did **not** perform new weight-range sampling or Blob payload comparisons. Blob metadata requests are separate from weight-content origin fills and do not establish download fallback.
+
+### 10.4 Comparison and attribution
+
+The latest result is still **29.0% lower in throughput** than historical DACS host-local and **12.3% lower** than historical cross-node; equivalently, those DACS rates are **1.41× / 1.14×** the current Racer rate. Earlier sections retain their original comparison baselines.
+
+**The 37.8% increase is an observed post-deployment improvement, not an isolated PR #2 effect.** Image digest, runtime stack, dataplane lifetime and cache conditions were not held constant. No provider-local page-hit counter was available to quantify its individual contribution.
+
+A follow-up controlled experiment would hold image/model/node and backing-cache conditions constant, compare `KAITO_RACER_PAGE_CACHE_PAGES=0` against `64`, capture per-load counter deltas, and repeat multiple times. **No production reload or such A/B experiment was performed in this round.**
+
+## 11. Verification of the deployed provider and both port commits
+
+The commits under examination are:
+
+- [`4f5cd3d`](https://github.com/andyzhangx/kaito/commit/4f5cd3d380399f4dc5047f435289f45b3affd080): `feat: add page-aligned reads with LRU cache to racer provider`.
+- [`54eef8b`](https://github.com/andyzhangx/kaito/commit/54eef8bb75a1be2a6265f16f75bef0255ef732c8): `test: cover racer ABI with page cache enabled and disabled`.
+
+### 11.1 Actual image and loaded library
+
+The Docker Hub tag digest and running pod digest both match the December 1 digest in section 10. The image was created at **2026-12-01 01:52:07 UTC**.
+
+| Evidence | Observation |
+|---|---|
+| Mapped provider | `/opt/kaito/racer/libkaito_racer_cache.so`, EngineCore PID 210 |
+| Provider SHA256 | `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d` |
+| Go build info | Go `1.26.10`, linux/amd64, CGO enabled, `c-shared`, `trimpath` |
+| Cache symbols | `pageCache.acquire`, `release`, `evictLocked`, `dropLocked`, `clear`, and `provider.readPages` |
+| Cache configuration | Page-count override unset; the ported implementation defaults to **64 × 16 MiB**, approximately **1 GiB** |
+
+The page-cache implementation is present in the actual mapped library. Default-mode ABI testing below also verifies caching behavior. However, the image has **no Git revision label**, and the Go build information has **no VCS revision**. This confirms functionality, **not an exact source-checkout SHA or reproducible-build attestation**.
+
+### 11.2 Tests against the actual image library
+
+The runtime `.so` was copied out read-only and tested locally using the **exact `test_abi.py` from `54eef8b`**, with its loopback mock HTTP server. This did not send model reads to production Racer or Blob and did not rebuild the tested library.
+
+| Page-cache configuration | Actual-image ABI result |
+|---|---:|
+| Environment unset: default behavior | 10/10 passed |
+| `KAITO_RACER_PAGE_CACHE_PAGES=0` | 10/10 passed |
+| `KAITO_RACER_PAGE_CACHE_PAGES=1` | 10/10 passed |
+| `KAITO_RACER_PAGE_CACHE_PAGES=2` | 10/10 passed |
+| `KAITO_RACER_PAGE_CACHE_PAGES=64` | 10/10 passed |
+
+**All 50 test executions passed.** Coverage includes ABI version, aligned cross-page reads, cached rereads when both pages fit, exact ranges with caching disabled, returned bytes, errors, concurrent C callers, shutdown and reload. These are isolated functional checks, **not** a new model benchmark, exhaustive LRU/concurrency proof, or a race-detector run on the image binary.
+
+### 11.3 Why the test-only commit is different
+
+`54eef8b` changes only the Python test harness; it does not change production Go behavior. The [Dockerfile at that commit](https://github.com/andyzhangx/kaito/blob/54eef8bb75a1be2a6265f16f75bef0255ef732c8/docker/racer-streaming/Dockerfile) runs `go test ./...` and builds the provider in a builder stage, then copies only the `.so` and `check_runtime.py` into the final image and runs the latter's smoke checks.
+
+**The Dockerfile does not run `test_abi.py`, and the final runtime does not package it via those build steps.** Consequently:
+
+- **Feature commit:** new page-cache functionality is present, mapped and functionally verified.
+- **Test commit:** its updated tests now pass against the actual image library; this does **not** establish that the image build previously ran them or included that exact test commit in its source checkout.
+- Image history matches the final library-copy/runtime-check steps, but no builder logs or exact revision attestation were available.
+
+This round changed no cluster configuration, image, model cache, or source code. Local evidence includes startup logs, object metadata, runtime/image metadata, extracted-library hash/build information and five ABI test logs. Credentials and origin account/container identifiers are excluded from this report.
+
 ## Bottom line
 
-**Racer streamed 56.87 GiB in 50.06 seconds on the first observation and 49.05 seconds after the user restarted the inference pod: approximately 1.14–1.16 GiB/s.** The second full load's broader counter window strongly supports cache reuse with no new Racer origin fills.
+**Latest Racer: 56.87 GiB streamed in 35.59 seconds, or 1.598 GiB/s**—37.8% higher throughput than the previous 49.05-second observation. Pod creation to Ready still took **292 seconds**, including compilation/warmup and the automatic benchmark phase.
 
-**The raw NVMe cache is verified beyond configuration alone:** the process opened the NVMe device, all 16 midpoint weight samples hit disk rather than memory or origin, and every sample matched the corresponding Blob-origin bytes. The 258-MiB slab directory is not the active model-data backing store. This is strong sampled and operational evidence, not a full 56.87-GiB checksum or a durability guarantee.
+**The page-cache provider is deployed and functionally verified:** the actual image library passed 10 ABI tests under each of five configurations. The test-only commit is not a runtime feature and is not automatically executed by the current Dockerfile; exact image-to-Git provenance remains unverified.
 
-**The latest historical DACS same-model warm pair remains faster in these records:** approximately 2.25 GiB/s host-local and 1.82 GiB/s cross-node. Stronger Racer cache attribution does not make these unmatched historical environments a controlled hot-cache-to-hot-cache product ranking or establish the cause of the difference.
+**Cache evidence and comparison limits remain separate:** historical all-shard samples verified NVMe-backed reads; current cumulative counters and residency support warm-cache use without quantifying this load's tier split. Historical DACS remains faster at **2.251 GiB/s host-local / 1.822 GiB/s cross-node**, but differing runtimes and cache conditions prevent a controlled ranking or attributing the full improvement solely to the provider change.
