@@ -6,16 +6,17 @@
 
 | Test | Cache locality | Streaming time | Throughput | vs. latest Racer |
 |---|---|---:|---:|---:|
-| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.73× |
-| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.75× |
-| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 1.03× |
-| **Racer — latest, Dec 1, 02:31 startup** | Same-node | 36.58 s | **1.555 GiB/s** | 1.00× |
-| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.45× |
-| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.17× |
+| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.70× |
+| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.72× |
+| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 0.99× |
+| Racer — Dec 1, 02:31 startup | Same-node | 36.58 s | **1.555 GiB/s** | 0.96× |
+| **Racer — latest, Dec 1, 03:31 startup (8 CPU / 64 concurrency)** | Same-node | **35.18 s** | **1.617 GiB/s** | 1.00× |
+| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 1.39× |
+| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 1.13× |
 
-**Latest result:** **36.58 s / 1.555 GiB/s**. Compared with the immediately preceding 35.59 s run, streaming took **0.99 s longer** and throughput was **2.71% lower**. Versus the older 49.05 s Racer observation, streaming time is **25.42% shorter** and throughput **34.09% higher**. Historical DACS throughput remains **1.45× host-local / 1.17× cross-node** the latest Racer rate.
+**Latest result:** **35.18 s / 1.617 GiB/s**, with **`racer-object` CPU limit changed from 2 to 8** and **`KAITO_RACER_MAX_CONCURRENCY` changed from 16 to 64**. Throughput is **3.98% higher** than the preceding 36.58 s run and **1.17% higher** than the 35.59 s run. This single combined-setting observation does not establish a significant or causal improvement; see section 14.
 
-- **Repeatability/startup:** the same image, provider library and configuration produced roughly **35–37 s streaming** and **292 s creation-to-Ready** in both latest runs. Two observations alone do not establish a statistical regression or a controlled optimization effect.
+- **Startup:** model loading took **42.67 s**, engine initialization **96.88 s**, and creation-to-Ready **298 s** (previous two runs: 292 s). Faster weight streaming did not shorten overall startup.
 - **Verification:** the image's page-cache provider passed **10 ABI tests in each of five configurations** during the earlier verification; these tests were not rerun or automatically executed by the Dockerfile for the latest startup.
 - **Cache/comparison limits:** the same dataplane recorded no new origin fills between inspections. Counter deltas cover a broader window than the latest load; historical DACS and older Racer images remain **uncontrolled comparisons**.
 - **VM network reference:** `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)); **not an NVMe ceiling or a measured network rate**.
@@ -697,13 +698,13 @@ Model payload residency remains **61,066,575,656 bytes** on the NVMe-backed cach
 - This comparison holds image/library/provider settings constant, unlike the earlier old/new-image comparison. It still lacks repeated controlled runs, isolated counter windows and a page-cache-disabled control, so it does not prove the optimization's causal contribution or a statistically significant regression.
 - This inspection initiated **no pod restart, cache flush/prewarm, weight-range probe, model reload, new inference benchmark or cluster configuration change**. Existing state/logs/diagnostics and Blob metadata only were read. No new actual-image ABI tests were run in this repeat; section 11 retains the earlier verification.
 
-## 13. Performance tuning procedure: proposed 8-CPU / 64-concurrency configuration
+## 13. Performance tuning procedure: 8-CPU / 64-concurrency configuration
 
-**Status: guidance only, not a measured improvement.** The 35.59 s and 36.58 s results above used a **2-CPU sidecar limit and provider concurrency 16**. This documentation update does not modify KAITO source, rebuild an image, roll a pod, or run a benchmark. The requested next target is **sidecar CPU limit 8 and `KAITO_RACER_MAX_CONCURRENCY=64`**.
+**Status: procedure retained; the combined configuration has now been observed once (section 14), not validated as a repeatable improvement.** The 35.59 s and 36.58 s results used a **2-CPU sidecar limit and provider concurrency 16**; the later 35.18 s result used **8 CPU and `KAITO_RACER_MAX_CONCURRENCY=64`**. This report update itself does not modify KAITO source, rebuild an image, roll a pod, or run a benchmark.
 
 ### 13.1 Exact code changes and where they take effect
 
-Both generated settings are in [`internal/inference/modelstreaming/racer.go`](https://github.com/andyzhangx/kaito/blob/54eef8bb75a1be2a6265f16f75bef0255ef732c8/internal/inference/modelstreaming/racer.go#L175-L208), verified against the current PoC head `54eef8b`.
+Both generated settings are in [`internal/inference/modelstreaming/racer.go`](https://github.com/andyzhangx/kaito/blob/54eef8bb75a1be2a6265f16f75bef0255ef732c8/internal/inference/modelstreaming/racer.go#L175-L208), verified against the pinned PoC revision `54eef8b`.
 
 **Provider concurrency: change the injected value at line 182 from `"16"` to `"64"`:**
 
@@ -739,8 +740,8 @@ The bracket notation above describes fields; it is **not** JSON Patch or a compl
 
 | Knob | Current evidence / valid range | Suggested experiment | Important distinction |
 |---|---|---|---|
-| `racer-object` CPU limit | 2 CPU in the tested pod | **8 CPU target**; 4 is an optional intermediate step | Inspect CPU usage/throttling during loading; a higher limit helps only if CPU availability is limiting |
-| `KAITO_RACER_MAX_CONCURRENCY` | 16; provider accepts **1–64** | **64 target**, optionally 32 first | Governs provider request admission plus `MaxConnsPerHost` and idle connection capacity |
+| `racer-object` CPU limit | Baseline **2 CPU**; section 14 observed **8 CPU** | Repeat 8 CPU; 4 is an optional intermediate step | Inspect CPU usage/throttling during loading; a higher limit helps only if CPU availability is limiting |
+| `KAITO_RACER_MAX_CONCURRENCY` | Baseline **16**; section 14 observed **64**; accepts **1–64** | Repeat 64, optionally test 32 separately | Governs provider request admission plus `MaxConnsPerHost` and idle connection capacity |
 | `RUNAI_STREAMER_CONCURRENCY` | Not explicitly set in the observed Pod environment | Explicit **32 or 64** after checking the effective loader configuration | Upstream producer concurrency is separate from the provider ceiling; the Pod environment alone may not reveal runtime loader overrides |
 | `KAITO_RACER_PAGE_CACHE_PAGES` | Default **64**; accepts **0–1024** | **128**, then **256**; 500 is an optional capacity comparison | 64/128/256 pages correspond to 1/2/4 GiB; 500 pages equal 8000 MiB, but do not reproduce DACS's policy or per-file limit |
 | `RUNAI_STREAMER_CHUNK_BYTESIZE` | Not explicitly set; recognized by the installed core/Azure native libraries | Separate **3, 16, 32 MiB** trials if warranted | Verify actual request sizes and counts; this is not Racer's fixed storage-page size and larger is not necessarily faster |
@@ -759,11 +760,11 @@ Do **not** change [`racerPageBytes = 16 << 20`](https://github.com/andyzhangx/ka
 
 ### 13.3 Controlled experiment matrix
 
-The combined 8/64 target can be tested directly, but intermediate runs are needed to identify which change helps. Suggested sequence:
+The combined 8/64 configuration was observed once in section 14; intermediate runs and repetitions are still needed to identify which change helps. Suggested sequence:
 
 | Run | Sidecar CPU limit | Provider concurrency | Page-cache pages | Upstream Streamer setting | Purpose |
 |---|---:|---:|---:|---|---|
-| Baseline | 2 | 16 | 64 | Record and hold current effective value | Reproduce the current configuration |
+| Baseline | 2 | 16 | 64 | Record and hold current effective value | Reproduce the original 2/16 configuration |
 | CPU-only | 8 | 16 | 64 | Same as baseline | Isolate sidecar CPU effect |
 | Requested target | 8 | 64 | 64 | Same as baseline | Isolate provider concurrency after CPU change |
 | Producer alignment, if needed | 8 | 64 | 64 | Explicit 64 | Check whether upstream concurrency is limiting |
@@ -783,10 +784,86 @@ Verify the **new** Pod has CPU limit 8 on `racer-object` and provider concurrenc
 
 **No numerical gain is promised for 8 CPU / 64 concurrency.** Accept the change only after repeated measurements improve the intended metric without unacceptable errors, memory growth or resource contention.
 
+## 14. December 1 tuned run: CPU limit 2 → 8, provider concurrency 16 → 64
+
+### 14.1 Confirmed configuration and unchanged controls
+
+Read-only evidence collected around **2026-12-01 03:40 UTC** captured a new `racer-model-0` pod created at **03:31:41 UTC**. The inference container started at **03:31:57**, and the pod became Ready at **03:36:39**, with **zero inference-container restarts** at inspection. These are historical startup observations, not a new benchmark run during report publication.
+
+| Setting | Original value (01:55 and 02:31 runs) | Tuned value (03:31 run) |
+|---|---|---|
+| `racer-object` CPU limit, `spec.initContainers[].resources.limits.cpu` | **2 CPU** | **8 CPU** |
+| Main-container `KAITO_RACER_MAX_CONCURRENCY` | **16** | **64** |
+| `racer-object` CPU request | `100m` | `100m` (unchanged) |
+| `racer-object` memory request / limit | `128Mi` / `512Mi` | `128Mi` / `512Mi` (unchanged) |
+| Main-container CPU / memory requests | Not set | Not set (unchanged) |
+| Main-container CPU / memory limits | Not set | Not set (unchanged) |
+| Main-container GPU request / limit | 1 / 1 | 1 / 1 (unchanged) |
+| `KAITO_RACER_PAGE_CACHE_PAGES` | Unset (provider default 64 pages) | Unset (unchanged) |
+
+The main container's Pod environment and the loaded EngineCore process both showed **`KAITO_RACER_MAX_CONCURRENCY=64`**. The sidecar limit was verified on the actual pod, not inferred from source. An 8-CPU limit is a ceiling, not an eight-core reservation; the CPU request remains `100m`. A concurrency ceiling of 64 does not establish that 64 reads were simultaneously active.
+
+**Correction to the preliminary interpretation:** the main container's former **20 CPU / 64 GiB requests were already absent in both earlier December 1 pod snapshots**. Their absence is **not a new change in this 03:31 run** and must not be presented as an additional difference from the 35.59 s / 36.58 s baselines.
+
+The GPU node and SKU (`Standard_NC24ads_A100_v4`), inference image digest (`sha256:e5173229168d85c07cce769fca5e33dfac6b5f84ee7faa405bdc310257e9e777`), mapped provider SHA256 (`60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`), and runtime versions matched section 12. The Racer dataplane retained the same Pod UID and zero restarts. Fresh Blob metadata checks matched all **16 shard names, sizes, ETags and last-modified timestamps**, totaling **61,066,575,656 bytes**; no full weight-content checksum was performed.
+
+### 14.2 Measured loading and startup performance
+
+Existing startup logs:
+
+```text
+2026-12-01 03:33:33 UTC
+[RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 35.18s, 1.6 GiB/s
+
+2026-12-01 03:33:35 UTC
+Model loading took 56.93 GiB memory and 42.666688 seconds
+
+2026-12-01 03:35:11 UTC
+init engine (profile, create kv cache, warmup model) took 96.88 s (compilation: 45.20 s)
+```
+
+| Measurement | 01:55 baseline (2 / 16) | 02:31 baseline (2 / 16) | 03:31 tuned (8 / 64) |
+|---|---:|---:|---:|
+| RunAI streaming into CPU memory | 35.59 s | 36.58 s | **35.18 s** |
+| Effective CPU-stream throughput | 1.598 GiB/s | 1.555 GiB/s | **1.617 GiB/s** |
+| vLLM model loading, including streaming | 43.153926 s | 43.886516 s | **42.666688 s** |
+| Subsequent engine initialization | 96.10 s | 96.36 s | **96.88 s** |
+| Compilation, included in engine initialization | 45.03 s | 44.70 s | **45.20 s** |
+| Container started → Ready | 269 s | 270 s | **282 s** |
+| Pod created → Ready | 292 s | 292 s | **298 s** |
+
+```text
+Effective CPU-stream throughput = 61,066,575,656 / 2^30 / 35.18
+                                = 1.616620 GiB/s = 1.735832 GB/s
+vs. 36.58 s baseline: 1.40 s less streaming time; throughput +3.98%
+vs. 35.59 s baseline: 0.41 s less streaming time; throughput +1.17%
+```
+
+The `56.93 GiB memory` line describes memory consumption, not the file-byte denominator. These are nested timers: do not add streaming to model-loading time, or compilation to engine-initialization time. The small streaming reduction did **not** shorten creation-to-Ready, which increased by **6 seconds**; this observation does not isolate the cause of the startup difference.
+
+### 14.3 Cache evidence and comparison limits
+
+Between the section 12 and section 14 inspection snapshots, the same dataplane's counters increased as follows:
+
+| Counter | Increase between snapshots |
+|---|---:|
+| `racer_requests_total` | 3,609 |
+| `racer_delivery_bytes_total` | **61,569,892,136** |
+| `racer_disk_hits_total` | **3,679** |
+| `racer_memory_hits_total` | 0 |
+| `racer_origin_fills_total` | **0** |
+| `racer_request_errors_total` | **0** |
+
+The cache still reported **61,066,575,656 bytes** resident. Delivery increased by one model's file size plus **480 MiB**. These are **broad inspection-interval deltas, not an isolated 35.18-second load window**; other traffic may be included. They support reuse of the populated same-node cache with no recorded new origin fills, but do not prove a precise per-load hit ratio or physical NVMe bandwidth. Metadata HEAD requests to Blob are separate from Racer origin-fill counters.
+
+**Interpretation:** the combined 8-CPU / 64-concurrency setting produced **35.18 s**, versus **35.59–36.58 s** for the two 2-CPU / 16-concurrency observations. There is no demonstrated large step-change, and a single tuned run cannot establish statistical significance or separate CPU-limit effects from concurrency effects. No controlled CPU-only run or loading-window CPU/throttling trace was captured. Use the repeated, interleaved experiments in section 13 before attributing a causal gain.
+
+Historical DACS remains **2.251 GiB/s host-local / 1.822 GiB/s cross-node**, approximately **1.39× / 1.13×** this tuned Racer rate. Those observations are not controlled product comparisons. This inspection/publication initiated **no pod restart, model reload, cache flush/prewarm, new inference benchmark, or cluster configuration change**, and did not rerun the earlier ABI tests.
+
 ## Bottom line
 
-**Latest Racer: 56.87 GiB streamed in 36.58 seconds, or 1.555 GiB/s**. The preceding same-image startup took **35.59 seconds / 1.598 GiB/s**: the two observations are close, with **292 seconds creation-to-Ready** in both cases. Compared with the older 49.05-second Racer result, latest throughput is **34.09% higher**.
+**Latest Racer: 56.87 GiB streamed in 35.18 seconds, or 1.617 GiB/s**, after changing **`racer-object` CPU limit 2 → 8** and **`KAITO_RACER_MAX_CONCURRENCY` 16 → 64**. Throughput is **3.98% higher** than the immediately preceding 36.58-second run and **1.17% higher** than the earlier 35.59-second run. Creation-to-Ready was **298 seconds**, versus 292 seconds for both baselines.
 
-**Deployment and cache evidence remain consistent:** the same previously ABI-verified provider library is mapped, the same dataplane retained the full model cache, and no new origin fills were recorded between snapshots. Its per-process page cache does not survive inference-pod recreation. Counter deltas span a broader interval than the load itself, and exact image-to-Git provenance remains unverified.
+The same image/provider and populated dataplane cache were retained, with no new origin fills recorded across the inspection interval. Main-container CPU/memory requests were already absent in both baselines, not newly removed for this test. **One combined-setting run does not establish a significant gain or isolate each parameter's contribution.**
 
-**Historical DACS still reports higher rates: 2.251 GiB/s host-local / 1.822 GiB/s cross-node**, or **1.45× / 1.17×** the latest Racer throughput. Differing runtimes, cache conditions and incomplete controls prevent attributing the whole old/new improvement solely to the provider change or treating these observations as a controlled system ranking.
+Historical DACS rates remain **2.251 GiB/s host-local / 1.822 GiB/s cross-node**, or **1.39× / 1.13×** latest Racer. Different runtimes, cache conditions and incomplete controls preclude treating these observations as a controlled system ranking.
