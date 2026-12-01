@@ -697,6 +697,92 @@ Model payload residency remains **61,066,575,656 bytes** on the NVMe-backed cach
 - This comparison holds image/library/provider settings constant, unlike the earlier old/new-image comparison. It still lacks repeated controlled runs, isolated counter windows and a page-cache-disabled control, so it does not prove the optimization's causal contribution or a statistically significant regression.
 - This inspection initiated **no pod restart, cache flush/prewarm, weight-range probe, model reload, new inference benchmark or cluster configuration change**. Existing state/logs/diagnostics and Blob metadata only were read. No new actual-image ABI tests were run in this repeat; section 11 retains the earlier verification.
 
+## 13. Performance tuning procedure: proposed 8-CPU / 64-concurrency configuration
+
+**Status: guidance only, not a measured improvement.** The 35.59 s and 36.58 s results above used a **2-CPU sidecar limit and provider concurrency 16**. This documentation update does not modify KAITO source, rebuild an image, roll a pod, or run a benchmark. The requested next target is **sidecar CPU limit 8 and `KAITO_RACER_MAX_CONCURRENCY=64`**.
+
+### 13.1 Exact code changes and where they take effect
+
+Both generated settings are in [`internal/inference/modelstreaming/racer.go`](https://github.com/andyzhangx/kaito/blob/54eef8bb75a1be2a6265f16f75bef0255ef732c8/internal/inference/modelstreaming/racer.go#L175-L208), verified against the current PoC head `54eef8b`.
+
+**Provider concurrency: change the injected value at line 182 from `"16"` to `"64"`:**
+
+```go
+"KAITO_RACER_MAX_CONCURRENCY": "64",
+```
+
+This environment variable belongs to the **main inference container**, not the Racer sidecar. The controller removes and replaces this owned variable, so adding a competing value elsewhere does not reliably override it. The provider already [accepts 1–64 and uses the value for its request limit and HTTP connections](https://github.com/andyzhangx/kaito/blob/54eef8bb75a1be2a6265f16f75bef0255ef732c8/tools/racer-cache-provider/provider.go#L80-L95). There is no need to change its validation ceiling or rebuild the provider `.so` merely to use 64. Its standalone fallback of 16 can remain unchanged when the controller explicitly injects 64.
+
+**Sidecar CPU: change only `Limits` CPU at line 205 from `"2"` to `"8"`:**
+
+```go
+Limits: corev1.ResourceList{
+    corev1.ResourceCPU:    resource.MustParse("8"),
+    corev1.ResourceMemory: resource.MustParse("512Mi"),
+},
+```
+
+This is the **`racer-object` restartable init sidecar**, under `spec.initContainers`, not the inference container's CPU limit. Leave the existing CPU request `100m`, memory request `128Mi`, and memory limit `512Mi` unchanged for this two-setting experiment. Raising CPU limit allows more CPU but **does not reserve eight cores**; under contention, separately evaluate a higher CPU request and node capacity. Do not silently combine that scheduling change with the first measurement.
+
+The relevant generated Pod template fields are:
+
+```text
+spec.template.spec.initContainers[name=racer-object].resources.limits.cpu = "8"
+spec.template.spec.containers[name=racer-model].env[name=KAITO_RACER_MAX_CONCURRENCY].value = "64"
+```
+
+The bracket notation above describes fields; it is **not** JSON Patch or a complete manifest. `racer-model` is the container name in this test workload; identify the main container if applying the method elsewhere.
+
+**Making this effective:** update/review the generator and its tests, build and deploy the changed KAITO workspace controller, then verify the reconciled workload template. Inspect its update strategy and perform any required rollout only in an approved test window. Environment changes do not alter an already initialized provider process. Manually patching a managed StatefulSet may be reverted by reconciliation; changing the inference image alone does not change these controller-generated settings. Keep the inference image digest fixed for the initial A/B comparison.
+
+### 13.2 Secondary knobs: change independently
+
+| Knob | Current evidence / valid range | Suggested experiment | Important distinction |
+|---|---|---|---|
+| `racer-object` CPU limit | 2 CPU in the tested pod | **8 CPU target**; 4 is an optional intermediate step | Inspect CPU usage/throttling during loading; a higher limit helps only if CPU availability is limiting |
+| `KAITO_RACER_MAX_CONCURRENCY` | 16; provider accepts **1–64** | **64 target**, optionally 32 first | Governs provider request admission plus `MaxConnsPerHost` and idle connection capacity |
+| `RUNAI_STREAMER_CONCURRENCY` | Not explicitly set in the observed Pod environment | Explicit **32 or 64** after checking the effective loader configuration | Upstream producer concurrency is separate from the provider ceiling; the Pod environment alone may not reveal runtime loader overrides |
+| `KAITO_RACER_PAGE_CACHE_PAGES` | Default **64**; accepts **0–1024** | **128**, then **256**; 500 is an optional capacity comparison | 64/128/256 pages correspond to 1/2/4 GiB; 500 pages equal 8000 MiB, but do not reproduce DACS's policy or per-file limit |
+| `RUNAI_STREAMER_CHUNK_BYTESIZE` | Not explicitly set; recognized by the installed core/Azure native libraries | Separate **3, 16, 32 MiB** trials if warranted | Verify actual request sizes and counts; this is not Racer's fixed storage-page size and larger is not necessarily faster |
+
+Current vLLM accepts `concurrency` in its model-loader extra configuration, for example:
+
+```text
+--model-loader-extra-config '{"concurrency":64}'
+```
+
+This sets `RUNAI_STREAMER_CONCURRENCY`; merge it with existing extra-config fields rather than replacing them blindly. Keep the effective upstream setting constant while first isolating sidecar/provider changes.
+
+Do **not** change [`racerPageBytes = 16 << 20`](https://github.com/andyzhangx/kaito/blob/54eef8bb75a1be2a6265f16f75bef0255ef732c8/tools/racer-cache-provider/pagecache.go#L22-L31) as a casual tuning knob: it corresponds to Racer's backend page granularity. Complete interior pages already read directly into the caller buffer; partial boundary pages use the local cache. Increasing local capacity does not automatically accelerate every byte of the 56.87 GiB model.
+
+`RUNAI_STREAMER_MEMORY_LIMIT` is a separate Streamer buffer budget, not the page cache. The inspected package's normal limited-buffer default is **40,000,000,000 bytes**; loader/distributed modes can override it. Do not increase it, set it to unlimited, or expand the page cache without checking total memory headroom. Timeout/retry increases are error-handling changes, not a normal-path throughput optimization. Shortening startup benchmarks or changing CUDA graph behavior must be evaluated separately from weight-read throughput.
+
+### 13.3 Controlled experiment matrix
+
+The combined 8/64 target can be tested directly, but intermediate runs are needed to identify which change helps. Suggested sequence:
+
+| Run | Sidecar CPU limit | Provider concurrency | Page-cache pages | Upstream Streamer setting | Purpose |
+|---|---:|---:|---:|---|---|
+| Baseline | 2 | 16 | 64 | Record and hold current effective value | Reproduce the current configuration |
+| CPU-only | 8 | 16 | 64 | Same as baseline | Isolate sidecar CPU effect |
+| Requested target | 8 | 64 | 64 | Same as baseline | Isolate provider concurrency after CPU change |
+| Producer alignment, if needed | 8 | 64 | 64 | Explicit 64 | Check whether upstream concurrency is limiting |
+| Capacity trial | Hold prior settings | Hold prior settings | 128, then 256 | Hold prior settings | Isolate additional page-cache capacity |
+
+For each configuration, run at least **three controlled repetitions**, preferably interleaving baseline and candidate runs. Keep the same inference image digest, model object versions, GPU node, resource placement and backing-cache state. A fresh inference process resets its local page cache, while the Racer dataplane/cache should remain alive for an equivalent warm-backing-cache comparison. Record any other traffic; do not silently mix cold-cache and warm-cache results.
+
+Capture the following **immediately before and after each load**, not just at arbitrary inspection times:
+
+- Pod UID, image digest, provider hash, effective variables/resources and dataplane identity/restart count.
+- RunAI CPU-stream time and exact file-byte denominator; report individual runs, median and spread. Keep model-load and creation-to-Ready timings separate.
+- Racer request/delivery-byte deltas, disk/memory hits, origin fills and errors. Isolate other traffic before attributing these deltas to one load.
+- Sidecar and inference CPU usage, CPU throttling, memory peak/OOMs, node pressure and available NVMe I/O metrics. A post-startup idle `kubectl top` snapshot does not measure loading-time utilization.
+- Actual HTTP Range/request sizes, effective concurrency and read latency where instrumentation permits. A concurrency ceiling of 64 does not prove 64 reads were active.
+
+Verify the **new** Pod has CPU limit 8 on `racer-object` and provider concurrency 64 in the main container, rather than only checking edited source. Increasing concurrency/capacity may increase transient memory or contention; stop and investigate errors, OOMs, heavy throttling or regressions, and restore the baseline through the same controlled deployment process. Do not bypass cache integrity, endpoint/authentication restrictions, health checks or other safeguards to improve timing.
+
+**No numerical gain is promised for 8 CPU / 64 concurrency.** Accept the change only after repeated measurements improve the intended metric without unacceptable errors, memory growth or resource contention.
+
 ## Bottom line
 
 **Latest Racer: 56.87 GiB streamed in 36.58 seconds, or 1.555 GiB/s**. The preceding same-image startup took **35.59 seconds / 1.598 GiB/s**: the two observations are close, with **292 seconds creation-to-Ready** in both cases. Compared with the older 49.05-second Racer result, latest throughput is **34.09% higher**.
