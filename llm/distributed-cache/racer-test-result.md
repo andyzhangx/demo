@@ -16,13 +16,13 @@
 | Racer — Dec 1, 09:27 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 45.76 s | **1.243 GiB/s** | 0.44× |
 | Racer — Dec 1, 12:03 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 42.61 s | **1.335 GiB/s** | 0.48× |
 | Racer — Dec 2, 02:18 (origin-fill observation) | Same-node, origin fill | 119.43 s | **0.476 GiB/s** | 0.17× |
-| **Racer — latest, Dec 4, 01:32 (CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node, populated disk cache | 20.36 s | **2.793 GiB/s** | 1.00× |
+| **Racer — latest, Dec 4, 01:32 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node, populated disk cache | 20.36 s | **2.793 GiB/s** | 1.00× |
 | DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 0.81× |
 | DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 0.65× |
 
-**Latest result:** **20.36 s / 2.793354 GiB/s (2.999341 GB/s)** in the **December 4, 2026, 01:32 startup**, inspected read-only at **01:44:59–01:45:10 UTC**, with startup logs and Pod timestamps independently rechecked before publication. RunAI itself reports **2.8 GiB/s**. Streaming time is **52.22% lower** than the previous published 42.61-second observation, with **2.093×** effective throughput. The actual EngineCore uses **64 default provider pages**, provider concurrency **64**, and unchanged software/image; this is an observation, not a controlled optimization experiment. See section 18.
+**Latest result:** **20.36 s / 2.793354 GiB/s (2.999341 GB/s)** in the **December 4, 2026, 01:32 startup**, inspected read-only at **01:44:59–01:45:10 UTC**, with startup logs and Pod timestamps independently rechecked before publication. RunAI itself reports **2.8 GiB/s**. Streaming time is **52.22% lower** than the previous published 42.61-second observation, with **2.093×** effective throughput. **The test operator identified adding `OMP_NUM_THREADS=1` to the vLLM inference container as the change responsible for this improvement.** This setting was verified both in the Pod specification and the actual EngineCore environment. The provider remains at **64 default pages** and concurrency **64**, with unchanged software/image; unchanged binaries do not mean unchanged runtime configuration. This is an observed tuning result, not a repeated controlled experiment. See section 18.
 
-**Parameter chronology:** section 14 changed CPU limit **2 → 8** and concurrency **16 → 64**; 08:40 changed the sidecar CPU request **100m → 4** while pages remained **64**; 09:00 changed effective pages **64 → 256**; 09:27 restored **256 → 64**; 12:03 retained the same settings. At fixed CPU request/limit 4/8 and provider concurrency 64, the observed **64 → 256 → 64 → 64** sequence took **41.57 → 44.34 → 45.76 → 42.61 s**. Same-settings variation prevents attributing the differences solely to page-cache capacity.
+**Parameter chronology:** section 14 changed CPU limit **2 → 8** and concurrency **16 → 64**; 08:40 changed the sidecar CPU request **100m → 4** while pages remained **64**; 09:00 changed effective pages **64 → 256**; 09:27 restored **256 → 64**; 12:03 retained the same settings. At fixed CPU request/limit 4/8 and provider concurrency 64, the observed **64 → 256 → 64 → 64** sequence took **41.57 → 44.34 → 45.76 → 42.61 s**. Same-settings variation prevents attributing those December 1 differences solely to page-cache capacity. **The December 4 run adds `OMP_NUM_THREADS=1` on vLLM**, while keeping provider pages/concurrency at 64; do not label it an all-settings-unchanged repeat.
 
 - **Startup:** latest model loading took **27.646318 s**, subsequent engine initialization **94.39 s** (including **44.22 s** compilation), creation-to-Ready **277 s**, and inference-container-start-to-Ready **261 s**. These are distinct from the **20.36-second** CPU stream. Engine initialization completion precedes Ready by about **84 seconds**; streaming alone does not determine service readiness.
 
@@ -1106,7 +1106,7 @@ At fixed sidecar request/limit 4/8 and provider concurrency 64, observed page co
 
 A future authorized experiment would need repeated interleaved runs with fixed image/model/node/resources/cache state and aligned CPU, provider page-cache, backend request/byte, and storage telemetry. No such experiment was performed.
 
-## 18. December 4, 01:32 startup: 20.36-second streaming from populated cache
+## 18. December 4, 01:32 startup: OMP_NUM_THREADS=1, 20.36-second streaming from populated cache
 
 This read-only observation inspected `default/racer-model-0` using the existing successful startup. Collection ran **01:44:59–01:45:10 UTC on December 4, 2026**. The Pod identity and startup logs were rechecked live before publication. No restart, cache flush/warmup, inference request, benchmark, model-weight GET, or cluster mutation was initiated. Model-object validation used HEAD metadata only; credentials and raw collection artifacts are not published.
 
@@ -1147,6 +1147,17 @@ Pod identity agrees across captures, Ready=True, and containers have zero restar
 
 ### 18.3 Runtime controls and resource evidence
 
+**Key tuning change: `OMP_NUM_THREADS=1` on the main vLLM inference container.** The test operator confirmed this change as the reason for the improvement; the inspection verified the explicit Pod environment entry and the value `1` in the running EngineCore PID 118. The archived December 2 Pod had no explicit `OMP_NUM_THREADS` entry; that absence alone does not establish its effective process value or OpenMP thread count.
+
+```yaml
+# Environment entry on the main vLLM inference container, not racer-object.
+env:
+  - name: OMP_NUM_THREADS
+    value: "1"
+```
+
+This configures the default OpenMP parallel-team size to one unless overridden by the application/runtime. It can avoid excessive CPU parallelism, scheduling overhead and contention during CPU-side model loading. This is the operator-identified explanation for the observed gain; no CPU profiler trace or repeated OpenMP-only A/B experiment was collected to quantify that mechanism. It does **not** make the whole vLLM process single-threaded, change Racer provider concurrency64, or explicitly set RunAI streamer concurrency.
+
 - GPU node SKU **Standard_NC24ads_A100_v4**; one GPU. Inference image digest remains **sha256:e5173229168d85c07cce769fca5e33dfac6b5f84ee7faa405bdc310257e9e777**.
 - Actual EngineCore **PID 118** maps the provider, SHA256 **60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d**. `KAITO_RACER_PAGE_CACHE_PAGES` is unset, selecting the unchanged provider's verified **64-page / 1-GiB nominal default**, not 16 or 256 pages.
 - `KAITO_RACER_MAX_CONCURRENCY=64`; Azure cache integration enabled. `RUNAI_STREAMER_CONCURRENCY`, `RUNAI_STREAMER_CHUNK_BYTESIZE`, and `RUNAI_STREAMER_MEMORY_LIMIT` are unset. Provider concurrency is not an explicit RunAI concurrency override.
@@ -1182,9 +1193,9 @@ The prior published report was master commit `ab1873de25944149a6d8faed8a38738d9b
 | Dec 1 03:31 | 35.18 s | 1.617 | Earlier populated-cache observation; sidecar CPU request 100m |
 | Dec 1 12:03 | 42.61 s | 1.335 | Previous published latest; sidecar CPU request 4, pages 64 |
 | Dec 2 02:18 | 119.43 s | 0.476 | Origin-fill/cache-population observation |
-| **Dec 4 01:32** | **20.36 s** | **2.793** | Populated-cache observation; sidecar CPU request 4, pages 64 |
+| **Dec 4 01:32** | **20.36 s** | **2.793** | **vLLM `OMP_NUM_THREADS=1`**; populated cache; sidecar CPU request 4, pages 64 |
 
-- Versus December 1 12:03: streaming time **52.22% lower**, effective throughput **2.093×**. Both use 64 default provider pages; the improvement is **not evidence of a 16-to-64-page change**.
+- Versus December 1 12:03: streaming time **52.22% lower**, effective throughput **2.093×**. Both use 64 default provider pages; the operator identifies **adding `OMP_NUM_THREADS=1` on vLLM** as the improvement, **not a 16-to-64-page change**. The earlier run's effective OpenMP thread count was not captured.
 - Versus December 1 03:31: streaming time **42.13% lower**, throughput **1.728×**; CPU request differs.
 - Versus December 2: streaming time **82.95% lower**, throughput **5.866×**. Cache conditions differ, so this is not a controlled software speedup.
 - Historical DACS host-local/cross-node times of **25.26/31.21 s** correspond to **2.251/1.822 GiB/s**. The current Racer observation is faster numerically, but these are **not controlled product benchmarks**.
@@ -1200,13 +1211,13 @@ That dataplane's lifetime counters showed **3,649 origin fills**, **3,649 succes
 
 ### 18.6 Interpretation and next steps
 
-This is a successful **20.36-second / 2.793-GiB/s** CPU-stream observation using populated cache and the unchanged default64-page provider. The difference from December 2 is consistent with avoiding origin fill, but the further improvement over earlier populated-cache runs has no isolated causal explanation from these snapshots.
+This is a successful **20.36-second / 2.793-GiB/s** CPU-stream observation after **adding `OMP_NUM_THREADS=1` to vLLM**, which the test operator identifies as the cause of the improvement over earlier populated-cache runs. The setting is verified in the running EngineCore; provider pages/concurrency remain 64. Avoiding excessive OpenMP parallelism is the expected mechanism, not a measured CPU-profile conclusion. Separately, the December 2 comparison also changes origin-fill versus populated-cache conditions, so its entire 5.866× difference must not be attributed to OpenMP tuning alone.
 
-For end-to-end startup, prioritize profiling the **94.39-second engine initialization** (including **44.22-second compilation**) and the **approximately 84-second engine-complete-to-Ready interval**, rather than assuming weight loading explains the full **261-second** container startup. Repeated interleaved runs with fixed image/model/node/resources/cache state and aligned CPU/provider/backend/storage telemetry are needed before attributing improvements to a parameter or software change. No such experiment was run here.
+For end-to-end startup, prioritize profiling the **94.39-second engine initialization** (including **44.22-second compilation**) and the **approximately 84-second engine-complete-to-Ready interval**, rather than assuming weight loading explains the full **261-second** container startup. To independently quantify the OpenMP tuning benefit, use repeated interleaved runs varying only `OMP_NUM_THREADS`, with fixed image/model/node/resources/cache state and aligned CPU/provider/backend/storage telemetry. No such experiment was run here.
 
 ## Bottom line
 
-**Latest Racer: 56.87 GiB streamed in 20.36 seconds, or 2.793 GiB/s (2.999 GB/s)**; RunAI logs **2.8 GiB/s** directly. Compared with the previous published 42.61-second observation, streaming time is **52.22% lower** with the same effective 64-page provider default and concurrency64. This is not a demonstrated page-cache tuning effect or controlled product benchmark.
+**Latest Racer: 56.87 GiB streamed in 20.36 seconds, or 2.793 GiB/s (2.999 GB/s)**; RunAI logs **2.8 GiB/s** directly. Compared with the previous published 42.61-second observation, streaming time is **52.22% lower**. **The improvement is attributed by the test operator to adding `OMP_NUM_THREADS=1` on vLLM**, and the actual EngineCore value was verified. The effective 64-page provider default and concurrency64 are unchanged; this is OpenMP tuning, not a page-cache-capacity change. It remains a single observed result rather than a repeated controlled product benchmark.
 
 **Full startup remains 277 seconds from Pod creation, or 261 seconds from inference-container start, to Ready.** Model loading is **27.646318 seconds**; subsequent engine initialization is **94.39 seconds**, including **44.22 seconds** compilation. Do not substitute the 20.36-second CPU-stream time for end-to-end readiness.
 
