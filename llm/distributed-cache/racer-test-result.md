@@ -6,28 +6,29 @@
 
 | Test | Cache locality | Streaming time | Throughput | vs. latest Racer |
 |---|---|---:|---:|---:|
-| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.41× |
-| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.42× |
-| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 0.57× |
-| Racer — Dec 1, 02:31 startup | Same-node | 36.58 s | **1.555 GiB/s** | 0.56× |
-| Racer — Dec 1, 03:31 (CPU request/limit 100m/8, concurrency 64, pages 64) | Same-node | 35.18 s | **1.617 GiB/s** | 0.58× |
-| Racer — Dec 1, 08:40 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 41.57 s | **1.368 GiB/s** | 0.49× |
-| Racer — Dec 1, 09:00 (CPU request/limit 4/8, concurrency 64, pages 256) | Same-node | 44.34 s | **1.283 GiB/s** | 0.46× |
-| Racer — Dec 1, 09:27 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 45.76 s | **1.243 GiB/s** | 0.44× |
-| Racer — Dec 1, 12:03 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 42.61 s | **1.335 GiB/s** | 0.48× |
-| Racer — Dec 2, 02:18 (origin-fill observation) | Same-node, origin fill | 119.43 s | **0.476 GiB/s** | 0.17× |
-| **Racer — latest, Dec 4, 01:32 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node, populated disk cache | 20.36 s | **2.793 GiB/s** | 1.00× |
-| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 0.81× |
-| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 0.65× |
+| Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.39× |
+| Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.40× |
+| Racer — Dec 1, 01:55 startup | Same-node | 35.59 s | **1.598 GiB/s** | 0.55× |
+| Racer — Dec 1, 02:31 startup | Same-node | 36.58 s | **1.555 GiB/s** | 0.54× |
+| Racer — Dec 1, 03:31 (CPU request/limit 100m/8, concurrency 64, pages 64) | Same-node | 35.18 s | **1.617 GiB/s** | 0.56× |
+| Racer — Dec 1, 08:40 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 41.57 s | **1.368 GiB/s** | 0.47× |
+| Racer — Dec 1, 09:00 (CPU request/limit 4/8, concurrency 64, pages 256) | Same-node | 44.34 s | **1.283 GiB/s** | 0.44× |
+| Racer — Dec 1, 09:27 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 45.76 s | **1.243 GiB/s** | 0.43× |
+| Racer — Dec 1, 12:03 (CPU request/limit 4/8, concurrency 64, pages 64) | Same-node | 42.61 s | **1.335 GiB/s** | 0.46× |
+| Racer — Dec 2, 02:18 (origin-fill observation) | Same-node, origin fill | 119.43 s | **0.476 GiB/s** | 0.16× |
+| Racer — Dec 4, 01:32 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64) | Same-node, populated disk cache | 20.36 s | **2.793 GiB/s** | 0.96× |
+| **Racer — latest, Dec 4, 02:20 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node, populated disk cache | 19.60 s | **2.902 GiB/s** | 1.00× |
+| DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 0.78× |
+| DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 0.63× |
 
-**Latest result:** **20.36 s / 2.793354 GiB/s (2.999341 GB/s)** in the **December 4, 2026, 01:32 startup**, inspected read-only at **01:44:59–01:45:10 UTC**, with startup logs and Pod timestamps independently rechecked before publication. RunAI itself reports **2.8 GiB/s**. Streaming time is **52.22% lower** than the previous published 42.61-second observation, with **2.093×** effective throughput. **The test operator identified adding `OMP_NUM_THREADS=1` to the vLLM inference container as the change responsible for this improvement.** This setting was verified both in the Pod specification and the actual EngineCore environment. The provider remains at **64 default pages** and concurrency **64**, with unchanged software/image; unchanged binaries do not mean unchanged runtime configuration. This is an observed tuning result, not a repeated controlled experiment. See section 18.
+**Latest result:** **19.60 s / 2.901667 GiB/s (3.115642 GB/s)** in a new **December 4, 2026, 02:20 startup**, inspected read-only at **02:31:35–02:31:40 UTC**. RunAI logs **2.9 GiB/s**. Compared with the preceding **20.36-second** run, streaming time is **3.73% lower** and effective throughput **3.88% higher**. Actual EngineCore still has **`OMP_NUM_THREADS=1`**, with the same container configuration, image, provider and model metadata. This repeats the approximately 20-second result after the operator-identified OpenMP tuning; it is not another parameter change or a controlled causal experiment. See section 19.
 
-**Parameter chronology:** section 14 changed CPU limit **2 → 8** and concurrency **16 → 64**; 08:40 changed the sidecar CPU request **100m → 4** while pages remained **64**; 09:00 changed effective pages **64 → 256**; 09:27 restored **256 → 64**; 12:03 retained the same settings. At fixed CPU request/limit 4/8 and provider concurrency 64, the observed **64 → 256 → 64 → 64** sequence took **41.57 → 44.34 → 45.76 → 42.61 s**. Same-settings variation prevents attributing those December 1 differences solely to page-cache capacity. **The December 4 run adds `OMP_NUM_THREADS=1` on vLLM**, while keeping provider pages/concurrency at 64; do not label it an all-settings-unchanged repeat.
+**Parameter chronology:** section 14 changed CPU limit **2 → 8** and concurrency **16 → 64**; 08:40 changed the sidecar CPU request **100m → 4** while pages remained **64**; 09:00 changed effective pages **64 → 256**; 09:27 restored **256 → 64**; 12:03 retained the same settings. At fixed CPU request/limit 4/8 and provider concurrency 64, the observed **64 → 256 → 64 → 64** sequence took **41.57 → 44.34 → 45.76 → 42.61 s**. Same-settings variation prevents attributing those December 1 differences solely to page-cache capacity. **The December 4 run adds `OMP_NUM_THREADS=1` on vLLM**, while keeping provider pages/concurrency at 64; do not label that initial OMP change an all-settings-unchanged repeat. The subsequent **02:20 startup repeats the 01:32 settings**, producing **19.60 s versus 20.36 s**.
 
-- **Startup:** latest model loading took **27.646318 s**, subsequent engine initialization **94.39 s** (including **44.22 s** compilation), creation-to-Ready **277 s**, and inference-container-start-to-Ready **261 s**. These are distinct from the **20.36-second** CPU stream. Engine initialization completion precedes Ready by about **84 seconds**; streaming alone does not determine service readiness.
+- **Startup:** latest model loading took **26.913631 s**, subsequent engine initialization **95.45 s** (including **44.73 s** compilation), creation-to-Ready **278 s**, and inference-container-start-to-Ready **262 s**. The main container's **startup probe automatically runs a benchmark**, which accounts for most of the roughly **85-second engine-complete-to-Ready gap**. The 19.60-second stream is not end-to-end startup.
 
 - **Verification:** the image's page-cache provider passed **10 ABI tests in each of five configurations** during the earlier verification; these tests were not rerun or automatically executed by the Dockerfile for the latest startup.
-- **Cache/comparison limits:** the December 4 dataplane has **zero lifetime origin fills**, populated disk cache, and many prior requests. Its cumulative counters are **not isolated to this load** and must not be differenced against the different December 2 dataplane UID. Historical DACS and older Racer observations remain **uncontrolled comparisons**.
+- **Cache/comparison limits:** the two December 4 inspections share the same dataplane UID with zero restarts; their broad-interval delta records **3,679 disk hits, zero origin fills and zero request errors**. This is not an isolated loading-window measurement or physical NVMe throughput. Do not difference these counters against the different December 2 02:18 dataplane UID. Historical DACS and older Racer observations remain **uncontrolled comparisons**.
 - **VM network reference:** `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)); **not an NVMe ceiling or a measured network rate**.
 
 ## 1. Scope and environment
@@ -1215,10 +1216,102 @@ This is a successful **20.36-second / 2.793-GiB/s** CPU-stream observation after
 
 For end-to-end startup, prioritize profiling the **94.39-second engine initialization** (including **44.22-second compilation**) and the **approximately 84-second engine-complete-to-Ready interval**, rather than assuming weight loading explains the full **261-second** container startup. To independently quantify the OpenMP tuning benefit, use repeated interleaved runs varying only `OMP_NUM_THREADS`, with fixed image/model/node/resources/cache state and aligned CPU/provider/backend/storage telemetry. No such experiment was run here.
 
+## 19. December 4, 02:20 startup: OMP_NUM_THREADS=1 repeated, 19.60-second streaming
+
+Fresh read-only collection ran **02:31:35–02:31:40 UTC on December 4, 2026**, against reference report commit `0d1309836983e12bd2dc1bbc23a09de31d61de35`. This is a **new inference Pod**, not a reinspection of the 01:32 startup. Initial/final Pod identities match, Ready=True and container restarts are zero. No cluster modification, restart, cache warmup/flush, inference request, new benchmark, or weight-payload read was initiated; object checks used HEAD metadata only. Credentials and raw collection artifacts remain private.
+
+### 19.1 Original throughput logs
+
+```text
+2026-12-04T02:21:40.603231674Z INFO 12-04 02:21:40 file_streamer.py:69] [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 19.6s, 2.9 GiB/s
+2026-12-04T02:21:42.261627932Z (EngineCore pid=119) INFO 12-04 02:21:42 [model_runner.py:424] Model loading took 56.93 GiB memory and 26.913631 seconds
+2026-12-04T02:23:17.740426687Z (EngineCore pid=119) INFO 12-04 02:23:17 [core.py:395] init engine (profile, create kv cache, warmup model) took 95.45 s (compilation: 44.73 s)
+```
+
+Sixteen safetensors objects still total **61,066,575,656 bytes = 56.8726804629 GiB**, with **18,867 weights**. Names, sizes, ETags and last-modified timestamps match the prior inspection; this is metadata identity, not a full-content checksum.
+
+Effective CPU-stream throughput = `61,066,575,656 / 2^30 / 19.6` = **2.901667 GiB/s / 3.115642 GB/s**, consistent with the log's rounded **2.9 GiB/s**. It is not physical NVMe/NIC/GPU bandwidth or inference tokens/s. Streaming is nested in model loading, and compilation is nested in engine initialization; do not add nested timers.
+
+### 19.2 Same-settings comparison and runtime verification
+
+| Metric | Dec 4 01:32 startup | Dec 4 02:20 startup |
+|---|---:|---:|
+| RunAI CPU stream | 20.36 s | **19.60 s** |
+| Effective throughput | 2.793354 GiB/s | **2.901667 GiB/s** |
+| vLLM model loading | 27.646318 s | **26.913631 s** |
+| Subsequent engine initialization | 94.39 s | 95.45 s |
+| Compilation, included above | 44.22 s | 44.73 s |
+| Pod creation-to-Ready | 277 s | **278 s** |
+| Main-container-start-to-Ready | 261 s | **262 s** |
+
+Streaming is **0.76 s / 3.73% shorter**, with **3.88% higher** effective throughput. This is a second approximately 20-second observation with `OMP_NUM_THREADS=1`, not evidence of an additional tuning change. End-to-end readiness is essentially unchanged.
+
+- Actual mapped provider process **EngineCore PID 119** has **`OMP_NUM_THREADS=1`**, provider concurrency **64**, and `KAITO_RACER_PAGE_CACHE_PAGES` unset, selecting the verified **64-page default**. The Pod explicitly sets OMP to `"1"` as well.
+- `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `TORCH_NUM_THREADS`, and RunAI concurrency/chunk-size/memory overrides are unset. OMP does not constrain all vLLM threads or set Racer/RunAI concurrency to one.
+- All containers' **image, resources, command, arguments and environment** match the prior Pod. Same GPU node, inference image digest, provider SHA and software versions as section 18; all model object metadata matches.
+- Main resources remain GPU-only. The **`racer-object`** sidecar retains CPU request/limit **4/8**, memory **128Mi/512Mi**. Main host/container memory peak is **44,471,353,344 bytes = 41.417175 GiB**, with no OOM events or recorded CPU quota throttling. These lifetime snapshots do not exclude load-window scheduling contention.
+
+Compared with the earlier **42.61-second** baseline, effective throughput is **2.174×**. The operator attributes the approximately 20-second regime to adding OMP=1; two observations support repeatability, but do not replace an interleaved OpenMP-only control. The December 2 **119.43-second** origin-fill observation remains a different cache condition, not a pure OpenMP comparison.
+
+### 19.3 Populated-cache evidence: same-UID broad-interval deltas
+
+The dataplane UID is unchanged from the preceding inspection and has zero restarts, permitting subtraction of counters between approximately **01:45 and 02:31 UTC**:
+
+| Counter | Broad-interval delta |
+|---|---:|
+| Requests | 3,609 |
+| Disk hits | 3,679 |
+| Memory / peer hits | 0 / 0 |
+| Origin fills | **0** |
+| Request errors | **0** |
+| Delivered bytes | **61,569,892,136** |
+
+Delivery increased by exactly one model plus **480 MiB**; resident disk-cache payload remains **61,066,575,656 bytes**. This supports reuse of populated cache without recorded new origin fills/errors. These are **not aligned to the 19.60-second load window**, not an exact per-load cache-hit ratio, and not measured physical NVMe bandwidth; OS page-cache service is not separated. Current lifetime delivery totals include much earlier traffic and must not be labeled bytes for this one startup.
+
+### 19.4 Why Ready still takes more than four minutes
+
+The main container's actual startup probe executes an existing benchmark entrypoint:
+
+```yaml
+startupProbe:
+  exec:
+    command:
+      - python3
+      - /workspace/vllm/benchmark_entrypoint.py
+  timeoutSeconds: 600
+  periodSeconds: 10
+```
+
+The readiness probe checks HTTP `/health` on port 5000 every 10 seconds. The startup probe runs automatically as part of this workload; **the inspection did not trigger the benchmark**.
+
+| Event | UTC time or duration |
+|---|---|
+| Pod created | **02:20:05** |
+| Main container started | **02:20:21** |
+| RunAI CPU stream completed | **02:21:40.603** |
+| vLLM model loading completed | **02:21:42.262** |
+| Engine initialization completed | **02:23:17.740** |
+| Existing benchmark measurement started | **02:23:31.068** |
+| Benchmark measurement ended | **02:24:42.116** |
+| Benchmark phase and drain completed | **02:24:42.166** |
+| Pod Ready | **02:24:43** |
+| Creation-to-Ready / main-start-to-Ready | **278 s / 262 s** |
+
+Relevant existing workload logs:
+
+```text
+2026-12-04T02:23:31.067939990Z KAITO_BENCHMARK 2026-12-04T02:23:31Z benchmark_start epoch=1796351011.1 t0_gen=0 t0_prompt=0
+2026-12-04T02:24:42.115935358Z KAITO_BENCHMARK 2026-12-04T02:24:42Z benchmark_window elapsed_sec=71.0 delta_gen=48784 delta_prompt=419424
+2026-12-04T02:24:42.117697357Z KAITO_BENCHMARK 2026-12-04T02:24:42Z benchmark_done elapsed=75.8s
+2026-12-04T02:24:42.165827801Z KAITO_BENCHMARK 2026-12-04T02:24:42Z drain_done elapsed=0.0s total_phase_elapsed=75.9s
+```
+
+The measured benchmark window is **71.0 s**; its broader phase is **75.9 s**, not an additional independent timer. It accounts for most of the approximately **85.26-second engine-complete-to-Ready interval**, with Ready following completion by about one second. Logged benchmark settings are duration60s, input2048 tokens, output256 tokens and max concurrency68. These benchmark timings/token counts are distinct from model-weight streaming throughput. Thus **278 seconds is not model-download time**; it includes initialization and a deliberate startup benchmark.
+
 ## Bottom line
 
-**Latest Racer: 56.87 GiB streamed in 20.36 seconds, or 2.793 GiB/s (2.999 GB/s)**; RunAI logs **2.8 GiB/s** directly. Compared with the previous published 42.61-second observation, streaming time is **52.22% lower**. **The improvement is attributed by the test operator to adding `OMP_NUM_THREADS=1` on vLLM**, and the actual EngineCore value was verified. The effective 64-page provider default and concurrency64 are unchanged; this is OpenMP tuning, not a page-cache-capacity change. It remains a single observed result rather than a repeated controlled product benchmark.
+**Latest Racer: 56.87 GiB streamed in 19.60 seconds, or 2.902 GiB/s (3.116 GB/s)**; RunAI logs **2.9 GiB/s** directly. Actual vLLM EngineCore retains **`OMP_NUM_THREADS=1`**, provider pages/concurrency remain64, and checked container settings match the preceding **20.36-second** run. The operator-identified OpenMP tuning result is now observed in two approximately20-second startups; the additional **3.73%** elapsed-time improvement is not evidence of another optimization or statistical significance.
 
-**Full startup remains 277 seconds from Pod creation, or 261 seconds from inference-container start, to Ready.** Model loading is **27.646318 seconds**; subsequent engine initialization is **94.39 seconds**, including **44.22 seconds** compilation. Do not substitute the 20.36-second CPU-stream time for end-to-end readiness.
+**Full startup remains 278 seconds from Pod creation, or 262 seconds from main-container start, to Ready.** Model loading is **26.913631 seconds**; subsequent engine initialization is **95.45 seconds**, including **44.73 seconds** compilation. The **startup probe's automatic benchmark** accounts for most of the remaining approximately85-second gap before Ready. Do not equate weight streaming with service readiness.
 
-The December 4 dataplane's zero lifetime origin fills and populated disk cache distinguish it from the December 2 **119.43-second origin-fill** observation. Its cumulative counters span earlier traffic and do not measure this startup's exact hit rate or physical NVMe throughput. No cluster modification, restart, cache flush/warmup, or new benchmark was initiated during these inspections.
+Same-dataplane broad-interval deltas show **3,679 disk hits, zero origin fills and zero request errors**, supporting populated-cache reuse without claiming exact per-load hit rate or physical NVMe throughput. No cluster modification, restart, cache flush/warmup, or new benchmark was initiated during these inspections.
