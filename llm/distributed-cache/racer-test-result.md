@@ -19,18 +19,21 @@
 | Racer — Dec 4, 01:32 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64) | Same-node, populated disk cache | 20.36 s | **2.793 GiB/s** | 0.96× |
 | **Racer — latest same-node, Dec 4, 02:20 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node, populated disk cache | 19.60 s | **2.902 GiB/s** | 1.00× |
 | **Racer model2 — Dec 4, 08:32 startup (reinspected at 13:43)** | Cross-node/peer-dominant, mixed local cache | **124.74 s** | **0.456 GiB/s** | **0.16×** |
+| **Racer model2 — Dec 5, 02:29 startup (reinspected at 05:18)** | Peer-dominant; both nodes raw NVMe, target partially populated | **29.27 s** | **1.943 GiB/s** | **0.67×** |
 | DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 0.78× |
 | DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 0.63× |
 
 **Latest same-node result:** **19.60 s / 2.901667 GiB/s (3.115642 GB/s)** in a new **December 4, 2026, 02:20 startup**, inspected read-only at **02:31:35–02:31:40 UTC**. RunAI logs **2.9 GiB/s**. Compared with the preceding **20.36-second** run, streaming time is **3.73% lower** and effective throughput **3.88% higher**. Actual EngineCore still has **`OMP_NUM_THREADS=1`**, with the same container configuration, image, provider and model metadata. This repeats the approximately 20-second result after the operator-identified OpenMP tuning; it is not another parameter change or a controlled causal experiment. See section 19.
 
-**Cross-node observation:** `racer-model2-0` streamed the same weights in **124.74 s / 0.455930 GiB/s** during its **08:32 startup**, with peer-cache-dominant counters and partial local OS-disk cache. The **13:43–13:44 inspection did not trigger a new run**. This differs from the full-model same-node raw-NVMe reference and is **not a controlled measurement of cross-node overhead**. See section 20, **Cross-node model weights download**.
+**Historical December 4 cross-node observation:** `racer-model2-0` streamed the same weights in **124.74 s / 0.455930 GiB/s** during its **08:32 startup**, with peer-cache-dominant counters and partial local OS-disk cache. The **13:43–13:44 inspection did not trigger a new run**. This differs from the full-model same-node raw-NVMe reference and is **not a controlled measurement of cross-node overhead**. See section 20, **Cross-node model weights download**.
+
+**Latest model2 result (December 5):** **29.27 s / 1.943036 GiB/s (2.086320 GB/s)**, with vLLM model loading **36.346277 s** and creation-to-Ready **272 s**. Fresh **05:18 UTC** inspection examined the existing **02:29 startup**, not a new experiment. Same-process broad-interval deltas show **3,649 peer hits, 30 disk hits, 8 memory hits and zero origin fills**. Both nodes now actively use **raw NVMe**, unlike the older model2 node in section 20; model2 retains only **38.58 GiB** of the **56.87 GiB** model. This is a peer-cache-dominant load, not a full local-NVMe hit or a new Blob weight-payload fill. Its **4.262×** throughput relative to the older model2 observation is not a controlled single-variable gain. See section 21.
 
 **Parameter chronology:** section 14 changed CPU limit **2 → 8** and concurrency **16 → 64**; 08:40 changed the sidecar CPU request **100m → 4** while pages remained **64**; 09:00 changed effective pages **64 → 256**; 09:27 restored **256 → 64**; 12:03 retained the same settings. At fixed CPU request/limit 4/8 and provider concurrency 64, the observed **64 → 256 → 64 → 64** sequence took **41.57 → 44.34 → 45.76 → 42.61 s**. Same-settings variation prevents attributing those December 1 differences solely to page-cache capacity. **The December 4 run adds `OMP_NUM_THREADS=1` on vLLM**, while keeping provider pages/concurrency at 64; do not label that initial OMP change an all-settings-unchanged repeat. The subsequent **02:20 startup repeats the 01:32 settings**, producing **19.60 s versus 20.36 s**.
 
-- **Startup:** latest model loading took **26.913631 s**, subsequent engine initialization **95.45 s** (including **44.73 s** compilation), creation-to-Ready **278 s**, and inference-container-start-to-Ready **262 s**. The main container's **startup probe automatically runs a benchmark**, which accounts for most of the roughly **85-second engine-complete-to-Ready gap**. The 19.60-second stream is not end-to-end startup.
+- **Same-node reference startup:** model loading took **26.913631 s**, subsequent engine initialization **95.45 s** (including **44.73 s** compilation), creation-to-Ready **278 s**, and inference-container-start-to-Ready **262 s**. The main container's **startup probe automatically runs a benchmark**, which accounts for most of the roughly **85-second engine-complete-to-Ready gap**. The 19.60-second stream is not end-to-end startup.
 
-- **Verification:** the image's page-cache provider passed **10 ABI tests in each of five configurations** during the earlier verification; these tests were not rerun or automatically executed by the Dockerfile for the latest startup.
+- **Verification:** the image's page-cache provider passed **10 ABI tests in each of five configurations** during the earlier verification; these tests were not rerun or automatically executed by the Dockerfile for these later startups.
 - **Cache/comparison limits:** the two December 4 inspections share the same dataplane UID with zero restarts; their broad-interval delta records **3,679 disk hits, zero origin fills and zero request errors**. This is not an isolated loading-window measurement or physical NVMe throughput. Do not difference these counters against the different December 2 02:18 dataplane UID. Historical DACS and older Racer observations remain **uncontrolled comparisons**.
 - **VM network reference:** `Standard_NC24ads_A100_v4`: **20 Gbps = 2.500 GB/s ≈ 2.328 GiB/s**, aggregate across NICs ([Azure specification](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#tab/sizenetwork)); **not an NVMe ceiling or a measured network rate**.
 
@@ -1406,6 +1409,81 @@ Model2 still has effective **`OMP_NUM_THREADS=1`** and provider concurrency **64
 
 The next investigation should first establish why the two nodes have different Racer cache-device configuration. Any causal performance experiment should then hold the model, images and loader settings fixed, capture both dataplanes immediately before and after the load, and measure peer latency, network traffic and disk I/O. No cache-device claim/formatting, configuration change or restart was performed for this observation.
 
+## 21. December 5 model2: 29.27-second peer-cache load with raw NVMe on both nodes
+
+### 21.1. Scope and identity
+
+Fresh Pod/log/runtime capture 05:18:39–05:18:47 UTC; cache diagnostics 05:18:47 UTC. Latest reference master resolved to `1c3aa5e8ae3569a1e5bb5b266b59bcfd66c8728b`, file blob `7ea60f9538d48a9bec4cd6020f05093d8a308876`.
+
+This is reinspection of the existing 02:29 startup, not a new performance run. Pod UID `d2102b1a-3222-488b-8127-f26447e0b7df`, node `aks-wscf5d8e5dd-13590631-vmss000000`; main and two sidecars Ready with zero restarts. No cluster modification, restart, cache warmup/flush, inference request, benchmark initiation or model-weight GET. Object checks used HEAD only. Raw artifacts and kubeconfig remain private.
+
+### 21.2. Weight-loading speed and startup timeline
+
+Qwen3-Coder-30B-A3B-Instruct, 16 safetensors shards, 18,867 weights; total 61,066,575,656 bytes = 56.872680463 GiB. Object names, sizes, ETags and modification times equal the archived December 4 inspection (metadata identity, not full-content checksum).
+
+- RunAI CPU streaming: **29.27 s**, effective **1.943036 GiB/s = 2.086320 GB/s**.
+- vLLM model loading: **36.346277 s**, including streaming, not an additional independent timer.
+- Subsequent engine initialization: **93.82 s**, including compilation **44.46 s**.
+- Pod creation 02:29:48; main start 02:30:04; stream complete 02:31:30.784; model-load complete 02:31:32.404; engine complete 02:33:06.256; Ready 02:34:20.
+- Creation-to-Ready **272 s**, main-start-to-Ready **256 s**.
+- Existing automatic startupProbe benchmark: measurement window **65.4 s**, broader phase **70.1 s**, complete 02:34:19.273. Inspection did not initiate it.
+
+Original log excerpts:
+
+```text
+2026-12-05T02:31:30.784155314Z INFO 12-05 02:31:30 file_streamer.py:69] [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 29.27s, 1.9 GiB/s
+2026-12-05T02:31:32.404295714Z (EngineCore pid=118) INFO 12-05 02:31:32 [model_runner.py:424] Model loading took 56.93 GiB memory and 36.346277 seconds
+2026-12-05T02:33:06.256076823Z (EngineCore pid=118) INFO 12-05 02:33:06 [core.py:395] init engine (profile, create kv cache, warmup model) took 93.82 s (compilation: 44.46 s)
+```
+
+Effective file-byte throughput is not measured NVMe, NIC or peer-wire bandwidth.
+
+### 21.3. Weight source: peer-dominant, not a Blob cold load
+
+Model2 dataplane `racer-7wxsl`, UID `c5ab72b1-52be-42f1-8493-7c3e41e464f5`, same container ID and zero restarts across baseline/current snapshots. Comparing archived ~01:07 metrics with current 05:18 metrics (a broad interval encompassing startup):
+
+| Counter | Baseline | Current | Delta |
+|---|---:|---:|---:|
+| Peer hits | 0 | 3,649 | +3,649 |
+| Disk hits | 0 | 30 | +30 |
+| Memory hits | 0 | 8 | +8 |
+| Origin fills | 0 | 0 | 0 |
+| Passthrough local origin fills | 0 | 0 | 0 |
+| Delivery bytes | 0 | 61,687,332,649 | +61,687,332,649 |
+| Model-cache disk resident bytes | 0 | 41,429,531,144 | +41,429,531,144 |
+
+Evidence strongly supports peer-cache reuse with a small number of local cache hits, not a new weight-payload Blob origin-fill cycle. Provider native logs explicitly show libkaito_racer_cache.so loaded/enabled. az:// naming and 'Azure backend initialized' are not proof of payload reads from Blob.
+
+The earlier interval includes a historical one-byte diagnostic read and other traffic. Hits count internal operations/pages, not unique model-byte fractions. Delivery is 57.451 GiB, larger than unique model bytes. Do not convert hit counts into exact per-load byte percentages. Key hit/delivery/origin/residency counters are unchanged from the previous ~02:50 snapshot; no evidence of another full weight load since then.
+
+Other dataplane `racer-hmjnb`, colocated with racer-model-0 on `aks-wsd335e5573-24772546-vmss000000`, same UID/container ID and zero restarts across snapshots. Across the broad interval, its disk hits increased **3,605**, memory hits **48**, origin fills **0**, and owned-class disk payload reads **60,328,378,152 bytes**. Its `racer_delivery_bytes_total` increased by only **1 byte**; that counter must not be presented as approximately 61 GB of peer traffic. The disk-read delta is also not an exact per-load peer-wire byte count. It holds 61,066,575,656 bytes in the model cache, equal to the model size. With two observed Racer dataplanes, it is the strong peer-source candidate. No per-request peer tracing is available; exclusive peer identity and byte attribution are not proven.
+
+### 21.4. Active raw-NVMe backends versus cache residency
+
+Both current dataplanes have a matching Microsoft NVMe Direct Disk selector, a claimed raw device (259:1) and actual open process descriptors `/host/dev/nvme0n1`. These establish **raw NVMe as their active disk cache backend**. The old reference section 20 described a different node/Pod with OS-disk slab files; that historical backend must not be carried forward to the current model2 node.
+
+Model2 NVMe resident payload is only **38.584258 GiB**, approximately **67.84%** of the model-size denominator; it was zero in the archived pre-load baseline. This is a residency comparison, not the fraction of this load served locally. There were **1,185 dirty discards attributed to memory_pressure**, with no increase since ~02:50. These do not prove a present memory problem or the cause of the 29.27-second duration. A fully warm local NVMe reload is not established; a future restart cannot be assumed to read the whole model locally.
+
+Both report empty active RDMA rails. Do not infer active RDMA from advertised 100Gb NIC hardware.
+
+Probable path: peer's populated NVMe-backed cache -> peer transfer -> model2 local Racer -> RunAI CPU tensors -> vLLM; some pages served locally and some received content persisted on model2's own NVMe. The configured model object namespace remains Azure Blob (`az://.../Qwen/Qwen3-Coder-30B-A3B-Instruct`). Zero origin fills now does not mean the cache contents never came from Blob. Small metadata/config/tokenizer access is outside the weight-payload claim. Racer weight cache is separate from LMCache KV cache.
+
+### 21.5. Comparison, runtime controls and limits
+
+| Observation | Stream seconds | GiB/s | vLLM model load seconds |
+|---|---:|---:|---:|
+| Current model2, Dec 5 02:29, peer-dominant | 29.27 | 1.943036 | 36.346277 |
+| Reference section 19 model-0, Dec 4 02:20, populated local raw NVMe | 19.60 | 2.901667 | 26.913631 |
+| Reference section 20 model2, Dec 4 08:32, peer-dominant with local OS-disk slabs | 124.74 | 0.455930 | 131.822698 |
+
+Current effective throughput is **4.262×** the older section 20 observation; streaming time is **76.54% lower**. Relative to section 19 it takes **9.67 s / 49.34% longer**, at **33.04% lower throughput**. Conditions differ; neither comparison isolates network overhead or a single tuning improvement.
+
+Current actual EngineCore **PID 118** environment: `OMP_NUM_THREADS=1`, `SPT_NOENV=1`, `VLLM_WORKER_MULTIPROC_METHOD=spawn`, `KAITO_RACER_MAX_CONCURRENCY=16`. `KAITO_RACER_PAGE_CACHE_PAGES` is unset. Current `racer-object` CPU request/limit is **100m/2**; reference section 19 has provider concurrency **64** and sidecar CPU request/limit **4/8**. Cache residency, node, backend and resource settings differ. Current library SHA256 `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`; versions: vLLM **0.32.0+cu129**, RunAI **0.16.0**, torch **2.13.0+cu129**, LMCache **0.5.6**. No single-variable performance attribution is justified.
+
+Follow-up, only with separate authorization: isolate local warm-cache versus peer-dominant loads; sample same-process counters immediately before/after each run and ensure full local residency; then test concurrency **16 -> 64** independently. Investigate dirty-discard policy/budgets before assuming warm full-model retention. End-to-end Ready optimization should also address engine initialization and intentional startup benchmark, not just streaming.
+
+Validation used the archived Pod JSON, original startup logs, actual EngineCore environment, model-object HEAD metadata, same-container dataplane metrics, hardware discovery and open cache-device descriptors. Exact quoted logs, timestamp differences and dataplane identity continuity were checked before publication. Raw evidence and credentials are not included in this repository.
+
 ## Bottom line
 
 **Same-node reference: 56.87 GiB streamed in 19.60 seconds, or 2.902 GiB/s (3.116 GB/s)**; RunAI logs **2.9 GiB/s** directly. Actual vLLM EngineCore retains **`OMP_NUM_THREADS=1`**, provider pages/concurrency remain64, and checked container settings match the preceding **20.36-second** run. The operator-identified OpenMP tuning result is now observed in two approximately20-second startups; the additional **3.73%** elapsed-time improvement is not evidence of another optimization or statistical significance.
@@ -1414,4 +1492,6 @@ The next investigation should first establish why the two nodes have different R
 
 Same-dataplane broad-interval deltas show **3,679 disk hits, zero origin fills and zero request errors**, supporting populated-cache reuse without claiming exact per-load hit rate or physical NVMe throughput. No cluster modification, restart, cache flush/warmup, or new benchmark was initiated during these inspections.
 
-**Cross-node/peer-dominant observation:** model2 streamed the same **56.87 GiB in 124.74 seconds (0.456 GiB/s)**, with **378 seconds** from creation to Ready. Its active local cache uses OS-disk slab files, while the other node has a full-model raw-NVMe cache and is a strong peer candidate. Peer/local hit counts support that mixed path, but do not prove exact per-load byte attribution or isolate the reason for the **6.364×** streaming-time difference. The 13:43 inspection confirmed the existing startup, not a new experiment.
+**Historical December 4 cross-node/peer-dominant observation:** model2 streamed the same **56.87 GiB in 124.74 seconds (0.456 GiB/s)**, with **378 seconds** from creation to Ready. At that inspection, its active local cache used OS-disk slab files, while the other node had a full-model raw-NVMe cache and is a strong peer candidate. Peer/local hit counts support that mixed path, but do not prove exact per-load byte attribution or isolate the reason for the **6.364×** streaming-time difference. The 13:43 inspection confirmed the existing startup, not a new experiment.
+
+**Latest model2 observation (December 5): 56.87 GiB streamed in 29.27 seconds, or 1.943 GiB/s**, with **36.346277 seconds** for model loading and **272 seconds** from Pod creation to Ready. Current model2 and the peer candidate both use actual raw-NVMe devices; the former OS-disk-backend conclusion applies only to the older node/startup. **3,649 peer hits versus 30 disk hits and 8 memory hits, with zero origin fills**, support peer-dominant cache reuse rather than a new Blob weight-payload download. The peer candidate's populated NVMe-backed cache is the likely upstream source, not a proven exclusive per-request source. Target NVMe residency is only **38.58 GiB**, so a fully warm local reload is not established. The **4.262×** gain over old model2 and **33.04% lower throughput** than the same-node reference remain uncontrolled comparisons, including concurrency/resource and cache-state differences. The 05:18 inspection did not trigger a new load or benchmark.
