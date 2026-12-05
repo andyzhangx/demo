@@ -18,7 +18,6 @@
 | Racer — Dec 2, 02:18 (origin-fill observation) | Same-node, origin fill | 119.43 s | **0.476 GiB/s** | 0.16× |
 | Racer — Dec 4, 01:32 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64) | Same-node, populated disk cache | 20.36 s | **2.793 GiB/s** | 0.96× |
 | **Racer — latest same-node, Dec 4, 02:20 (OMP threads 1, CPU request/limit 4/8, concurrency 64, pages 64)** | Same-node, populated disk cache | 19.60 s | **2.902 GiB/s** | 1.00× |
-| **Racer model2 — Dec 4, 08:32 startup (reinspected at 13:43)** | Cross-node/peer-dominant, mixed local cache | **124.74 s** | **0.456 GiB/s** | **0.16×** |
 | **Racer model2 — Dec 5, 02:29 startup (reinspected at 05:18)** | Peer-dominant; both nodes raw NVMe, target partially populated | **29.27 s** | **1.943 GiB/s** | **0.67×** |
 | DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 0.78× |
 | DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 0.63× |
@@ -1495,3 +1494,113 @@ Same-dataplane broad-interval deltas show **3,679 disk hits, zero origin fills a
 **Historical December 4 cross-node/peer-dominant observation:** model2 streamed the same **56.87 GiB in 124.74 seconds (0.456 GiB/s)**, with **378 seconds** from creation to Ready. At that inspection, its active local cache used OS-disk slab files, while the other node had a full-model raw-NVMe cache and is a strong peer candidate. Peer/local hit counts support that mixed path, but do not prove exact per-load byte attribution or isolate the reason for the **6.364×** streaming-time difference. The 13:43 inspection confirmed the existing startup, not a new experiment.
 
 **Latest model2 observation (December 5): 56.87 GiB streamed in 29.27 seconds, or 1.943 GiB/s**, with **36.346277 seconds** for model loading and **272 seconds** from Pod creation to Ready. Current model2 and the peer candidate both use actual raw-NVMe devices; the former OS-disk-backend conclusion applies only to the older node/startup. **3,649 peer hits versus 30 disk hits and 8 memory hits, with zero origin fills**, support peer-dominant cache reuse rather than a new Blob weight-payload download. The peer candidate's populated NVMe-backed cache is the likely upstream source, not a proven exclusive per-request source. Target NVMe residency is only **38.58 GiB**, so a fully warm local reload is not established. The **4.262×** gain over old model2 and **33.04% lower throughput** than the same-node reference remain uncontrolled comparisons, including concurrency/resource and cache-state differences. The 05:18 inspection did not trigger a new load or benchmark.
+
+## 22. Peer-cache verification: procedure, evidence and result
+
+This section documents how the **December 5, 02:29 model2 startup** was verified using the archived **approximately 01:07 baseline** and **05:18 post-startup inspection**. It does not describe a new benchmark or a new loading run. The observer did not restart either workload, flush/warm caches, read model-weight payloads, or change the cluster to perform this verification. Object identity checks used HEAD metadata only.
+
+### 22.1 Map the workload to its local dataplane and check process continuity
+
+First, locate `racer-model2-0` and `racer-model-0`, then find the Racer DaemonSet Pod on each workload's node. Do not assume that an inference Pod's sidecar is the node-level cache server.
+
+| Role | Inference Pod | Racer dataplane Pod | Dataplane UID |
+|---|---|---|---|
+| Requesting node | `default/racer-model2-0` | `unbounded-system/racer-7wxsl` | `c5ab72b1-52be-42f1-8493-7c3e41e464f5` |
+| Peer candidate | `default/racer-model-0` | `unbounded-system/racer-hmjnb` | `7f7ee7b8-7e1d-4ee0-b8b9-5530e127d4d7` |
+
+Both dataplanes retained the **same UID and container ID, with zero restarts**, across the compared snapshots. That permits counter subtraction. The inference Pod identity and original log timestamps were also checked to ensure that the 29.27-second result belonged to the existing 02:29 startup, not another run.
+
+Read-only discovery commands, using an authorized local kubeconfig:
+
+```bash
+kubectl -n default get pod racer-model2-0 racer-model-0 -o wide
+kubectl -n unbounded-system get pods -o wide
+kubectl -n unbounded-system get pod racer-7wxsl racer-hmjnb \
+  -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,NODE:.spec.nodeName,CONTAINER:.status.containerStatuses[*].containerID,RESTARTS:.status.containerStatuses[*].restartCount'
+```
+
+Names above identify this observation; rediscover them for later runs. A changed UID/container ID or a counter reset invalidates a simple before/after subtraction.
+
+### 22.2 Read diagnostics without downloading model data
+
+The collection read each dataplane's **`/metrics`** and **`/debug/hardware`** on port **9090** from the inference container. These diagnostic requests do not read model-weight payloads. Diagnostic/request counters may increase during inspection; that must not be confused with a new model load.
+
+The following reproduces the diagnostic collection pattern for one snapshot. Run it for each dataplane after rediscovering the names. Keep outputs private, and record Pod identity immediately before and after collection.
+
+```bash
+umask 077
+DP=racer-7wxsl                       # repeat with the peer candidate
+DP_IP=$(kubectl -n unbounded-system get pod "$DP" -o jsonpath='{.status.podIP}')
+kubectl -n default exec -i racer-model2-0 -c racer-model2 -- \
+  python3 - "$DP_IP" > "$DP-diagnostics.json" <<'PY'
+import datetime
+import json
+import sys
+import urllib.request
+
+result = {"captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+for path in ("/metrics", "/debug/hardware"):
+    with urllib.request.urlopen("http://" + sys.argv[1] + ":9090" + path, timeout=10) as response:
+        result[path] = response.read().decode()
+print(json.dumps(result, indent=2))
+PY
+```
+
+For a future controlled test, capture these metrics immediately before and after a **separately authorized** load. For this observation, use the already archived baseline and post-startup files; a new snapshot cannot recreate the old baseline. Subtract only matching metric names and labels from the same dataplane process. Do not subtract a lifetime total from a different Pod or label all lifetime traffic as this one load.
+
+### 22.3 Observed counter changes
+
+The following changes span the broad approximately **01:07–05:18** interval, which includes the startup and other diagnostic activity. They are **not isolated to the 29.27-second streaming window**.
+
+| Metric | Requesting node delta | Peer-candidate delta |
+|---|---:|---:|
+| `racer_peer_hits_total` | **+3,649** | 0 |
+| `racer_disk_hits_total` | **+30** | **+3,605** |
+| `racer_memory_hits_total` | **+8** | **+48** |
+| `racer_origin_fills_total` | **0** | **0** |
+| `racer_passthrough_local_origin_fills_total` | **0** | **0** |
+| `racer_disk_class_read_payload_bytes_total{classification="owned"}` | +503,316,480 | **+60,328,378,152** |
+| `racer_delivery_bytes_total` | **+61,687,332,649** | **+1** |
+
+Interpretation:
+
+1. **Requester peer hits dominate the recorded cache-hit operations.** There are some local disk/memory hits, so this is a mixed path, not proof that every byte came from a peer.
+2. **The peer candidate reads its existing disk cache.** Its disk-hit and owned-class disk-read increases, together with its full-model-sized cache residency, are consistent with providing the remote cached data. The two observed Racer dataplanes make it the strong source candidate, not a proven exclusive source without per-request tracing.
+3. **Neither dataplane records a new origin fill.** This supports cache reuse rather than a Blob weight-payload cold load. It does not exclude HEAD/config/tokenizer requests, or mean that the cached objects never originally came from Blob.
+4. **Do not equate delivery bytes with peer-wire traffic.** The peer candidate's delivery counter increased by only **1 byte**, not approximately 61 GB. Its approximately 60.33 GB disk-read delta is a separate metric and is not an exact network byte count. The requester delivery delta also exceeds unique model bytes and includes other activity, including a historical one-byte diagnostic read.
+5. Requester peer/disk/memory hits, delivery, origin fills and model-cache residency were unchanged between the prior approximately **02:50** snapshot and **05:18**. There is no evidence in those counters of an additional full weight load during that later interval.
+
+### 22.4 Verify the active disk backend, not just the presence of NVMe hardware
+
+`/debug/hardware` reported a `Microsoft NVMe Direct Disk` selector and a claimed device **259:1** on each node. The inspection then checked the dataplane process's **actual open file descriptors**, along with mount information and sysfs mapping. A device merely existing on the node, or an old slab file remaining on disk, is not sufficient proof of the active backend.
+
+A read-only open-descriptor check used the following pattern for each dataplane:
+
+```bash
+kubectl -n unbounded-system exec "$DP" -c dataplane -- sh -c '
+  for process in /proc/[0-9]*; do
+    for fd in "$process"/fd/*; do
+      target=$(readlink "$fd" 2>/dev/null)
+      case "$target" in
+        *slab*|*/nvme*) printf "%s -> %s\n" "$fd" "$target" ;;
+      esac
+    done
+  done
+'
+```
+
+**Result:** both processes had actual open cache descriptors pointing to **`/host/dev/nvme0n1`**. Thus both active disk backends are raw NVMe. This supersedes the old model2 node's OS-disk slab observation for the current node, without changing that historical result.
+
+| Cache state | Requesting node | Peer candidate |
+|---|---:|---:|
+| Model-cache resident payload before the interval | 0 bytes | 61,066,575,656 bytes |
+| Model-cache resident payload at 05:18 | **41,429,531,144 bytes / 38.584 GiB** | **61,066,575,656 bytes / 56.873 GiB** |
+| `memory_pressure` dirty-discard increase | **+1,185** | 0 |
+
+The requesting node retains only approximately **67.84% of the model-size denominator**. That is a residency comparison, not this load's local-hit byte percentage. NVMe is in use, but full-model local residency is not established; a subsequent reload cannot be assumed to avoid peers. Dirty discards were recorded, but these cumulative counters do not prove the cause of the loading duration or a present memory-pressure problem. Both dataplanes also reported empty active RDMA rails; NIC capability alone does not prove RDMA transport was used.
+
+### 22.5 Verification result and remaining limits
+
+**Verified conclusion:** the observed **29.27-second / 1.943 GiB/s** model2 load is supported predominantly by **peer-cache hits**, with some local hits and **no recorded new Blob origin fills**. Both nodes use raw NVMe, and the likely upstream source is the other node's populated NVMe-backed cache. The model2 node accumulates a partial local NVMe cache while serving the workload.
+
+**Not established:** exact per-load peer/local byte percentages, exclusive peer identity for every request, physical NVMe/NIC bandwidth, RDMA use, full local model residency, or a single causal explanation for performance differences. Proving these would require a separately authorized controlled run with immediately adjacent counter snapshots and per-request/peer plus network/disk telemetry. No such new run was performed for this documentation update.
