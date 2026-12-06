@@ -2262,3 +2262,104 @@ All throughput comparisons use the same exact complete-file byte total. Negative
 Versus the preceding verified 0.16 run, complete model loading changes from **43.499276 → 25.096917 seconds**, a **42.30% reduction**. Versus section 26, model loading changes from **25.936696 → 25.096917 seconds**, about **3.24% shorter**. The approximately 3% edge over section 26 is a **single observation, not statistical evidence of a meaningful advantage**.
 
 **Bottom line:** the deployed RunAI **0.17.1** runtime, with the `owned` API available and **OMP unset / provider concurrency16**, coincides with **18.89-second streaming and 25.096917-second full model loading** from a predominantly local warm NVMe-backed cache. The provider binary and resource settings stayed the same, but actual main/base images and RunAI implementation changed, and cache activity / CPU contention are not controlled. This is not a controlled causal experiment and does not prove that clone avoidance alone caused the improvement or that OMP tuning is universally unnecessary. Prior sections remain historical observations of their respective runtimes.
+
+
+## 28. RunAI 0.17.1 same-configuration repeat — local warm NVMe cache, 19.01-second streaming (2026-12-06)
+
+### 28.1 Observation identity and scope
+
+This is a **new, already-completed startup**, not a reanalysis of section 27's Pod. `racer-model-0` UID **`016ace2b-6901-4324-a1d1-dcf9492a66e5`** was created at **13:11:22 UTC**, its main container started at **13:11:34**, and it became Ready at **13:15:14** on 2026-12-06. Read-only inspection ran **13:21:43–13:22:49 UTC**. Initial/final workload and local dataplane identities, container IDs, start times and immutable imageIDs were stable; all were Ready with **zero restarts**.
+
+The normalized Pod spec, all workload imageIDs and native provider SHA256 are **unchanged from section 27** (reference master `04429b1254019b9aa0dcb08bd75a031aa38b9d94`). Normalization only removes the random service-account-volume suffix and environment ordering. This is a same-configuration observation, **not another RunAI upgrade**. Analysis did not restart anything, change the cluster/cache, install packages, download weight payloads, or trigger a load, inference or benchmark. The benchmark below was already run by the workload's startup probe. Only this report is published; raw evidence and credentials remain private.
+
+### 28.2 Effective runtime, parameters and immutable identities
+
+- Main and LMCache sidecar: **vLLM 0.34.0**, **PyTorch 2.14.0+cu130**, **LMCache 0.5.9+kaito.1**, RunAI core/Azure **0.17.1 / 0.17.1**.
+- Actual provider-mapping **EngineCore PID 203** environment: **`OMP_NUM_THREADS` unset**, `SPT_NOENV=1`, **`KAITO_RACER_MAX_CONCURRENCY=16`**. MKL/OPENBLAS/TORCH thread overrides, RunAI concurrency/chunk/memory overrides and provider page-cache-pages override were unset. OMP unset is not a measurement of effective thread count; provider concurrency16 is not proof of RunAI's internal effective concurrency.
+- Model **Qwen/Qwen3-Coder-30B-A3B-Instruct**; `--load-format=runai_streamer`, `--dtype=bfloat16`, `--tensor-parallel-size=1`, `--gpu-memory-utilization=0.92`, `--max-model-len=auto`. All remaining model/parser/compilation, LMCache and probe settings are unchanged from section 27.2.
+- `RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED=1`; provider `/opt/kaito/racer/libkaito_racer_cache.so`; endpoint `http://127.0.0.1:18080`; timeout **30000 ms**, maximum attempts **3**. Object sidecar: `--api=azure --cache=kaito-model-cache --listen=127.0.0.1:18080`.
+- Main requests/limits **1/1 NVIDIA GPU**, with **no explicit CPU or memory requests/limits**; LMCache resources empty. Object sidecar CPU request/limit **100m/2**, memory **128Mi/512Mi**. Node **Standard_NC24ads_A100_v4**, **A100 80GB PCIe**, driver **580.159.04**. These are actual unchanged resources, not inferred CPU allocations.
+
+| Component | Observed immutable imageID (unchanged versus section 27) |
+|---|---|
+| Main | `docker.io/andyzhangx/kaito-vllm-racer@sha256:e5e041b77c8cf4712df05c9765a7b3392df7dbb13263a9a77b7a4ac1b4608365` |
+| LMCache/base | `docker.io/andyzhangx/kaito-base@sha256:f4888f818f5c0a17a178e397bb8d715894914731e9c7ad7747483e5acbecb8a6` |
+| Object sidecar | `ghcr.io/azure/racer-object@sha256:5c43d6c4dd2a18998568be84252040f88f6be7b93ec2e55fdf0ddeb8a92663ba` |
+| Local dataplane | `ghcr.io/azure/racer@sha256:1c2afb36bd0b7939934cc00ad628b8848d96e296cd5f4250f69d4aa536750e8a` |
+
+Mapped native provider SHA256: **`60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`**, also unchanged from the older 10:56 inspection. The object sidecar has no Python interpreter; its version probe failed without installing anything, so immutable image identity is used instead.
+
+Installed `stream_files` exposes **`owned: bool=True`** (source SHA256 `9c0f5818dfad7fa7da23e0e9f80c651ce18ad2800522c6743d3b2af568e2ce73`). Installed vLLM `weight_utils.py` (SHA256 `b29c151f6db7e5ccc08fd43011cfd6217da9e75915af9325cd3e64707efaa419`) detects `owned`, passes `owned=True`, and uses `yield name, tensor if owned else tensor.clone()`. This API/source combination supports avoiding **that explicit fallback clone**, not a historical call-stack trace or proof of whole-path zero-copy. The unchanged log reports `CPU ring 18 x 2.1 GiB = 37.3 GiB for 56.9 GiB in 16 file(s)`; the installed source default memory cap is **40,000,000,000 bytes**. Ring size is not peak process memory.
+
+### 28.3 Exact loading results and non-overlapping timing boundaries
+
+HEAD-only validation of all **16** shards gives **61,066,575,656 bytes = 56.872680463 GiB**, with unchanged sizes, ETags and modification times versus section 27. Dividing complete-file bytes by **19.01 s** gives **2.991724380 GiB/s = 3.212339593 GB/s** logical streaming throughput; this is neither physical NVMe throughput nor measured peer-network bandwidth.
+
+| Phase | Current | Boundary / interpretation |
+|---|---:|---|
+| RunAI stream to CPU | **19.01 s** | Included within full model loading |
+| Full model loading | **25.194532 s** | Do not add streaming again |
+| Subsequent engine initialization | **79.45 s** | Profile, KV-cache creation and warmup; includes compilation |
+| `torch.compile` | **31.81 s** | Included within engine initialization |
+| Model loading + engine initialization | **104.644532 s** | No double counting of stream/compile |
+| Existing automatic benchmark measurement | **65.4 s** | Separate from weight loading |
+| Benchmark/drain phase | **70.4 s** | Includes the measurement window |
+| Pod creation → main start | **12 s** | Pre-main startup, not model loading |
+| Main start → Ready | **220 s** | Wrapper, loading, engine, benchmark and probes |
+| Pod creation → Ready | **232 s** | Complete startup wall clock |
+
+Exact timestamped log excerpts:
+
+```text
+2026-12-06T13:12:36.673625967Z INFO 12-06 13:12:36 safetensors_streamer.py:236] [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 19.01s, 3.0 GiB/s
+2026-12-06T13:12:38.430985894Z (EngineCore pid=203) INFO 12-06 13:12:38 [model_runner.py:441] Model loading took 56.93 GiB memory and 25.194532 seconds
+2026-12-06T13:13:57.910388959Z (EngineCore pid=203) INFO 12-06 13:13:57 [core.py:451] init engine (profile, create kv cache, warmup model) took 79.45 s (compilation: 31.81 s)
+2026-12-06T13:13:11.279940903Z (EngineCore pid=203) INFO 12-06 13:13:11 [monitor.py:62] [backbone] torch.compile took 31.81 s in total
+2026-12-06T13:15:13.979118012Z KAITO_BENCHMARK 2026-12-06T13:15:13Z benchmark_window elapsed_sec=65.4 delta_gen=50403 delta_prompt=437928
+2026-12-06T13:15:14.028314532Z KAITO_BENCHMARK 2026-12-06T13:15:14Z drain_done elapsed=0.0s total_phase_elapsed=70.4s
+```
+
+The existing automatic benchmark configuration was **duration60 s / input2048 / output256 / concurrency68**; its logged result was **448,283.26 total TPM**, **2538.87 ms average TTFT**, **81.01 ms average TPOT**. These are startup-benchmark observations, not a new benchmark initiated by this analysis or isolated model-loading performance measurements.
+
+Section 27's pre-main / main-to-Ready / create-to-Ready times were **181/220/401 s**, versus **12/220/232 s** here. The **169-second** end-to-end reduction is **entirely pre-main**; main-to-Ready is unchanged, so it must not be reported as faster weight downloading. Events show base/main image pulls of **638/621 ms**, versus **163.018/4.946 s** previously. Image-pull timings are not model Blob downloads; `imagePullPolicy=Always` does not prove all image layers were transferred again. Engine completion to Ready was **76.089612 s**, largely occupied by the existing benchmark phase.
+
+### 28.4 Source attribution: local warm raw NVMe, with a small local-memory component
+
+The nearest available pre-load snapshot is **2026-12-06T12:46:55.539069Z**; the final snapshot is **2026-12-06T13:22:46.012634Z**, a **35.841-minute** window bracketing approximately **13:12:17–13:12:36** streaming. Both refer to local dataplane **`racer-qf55q`**, UID **`7590390a-22f1-4413-8509-9ced92bd75dd`**, container **`a618a40097d55c3cc1837141d0198d9114097cefef8877341404c022322dca19`**, started **02:45:26 UTC**, with unchanged imageID and zero restarts. Shared cumulative counters are monotonic with no observed reset. Initial/final namespace-wide Pod listings show only this Racer dataplane and **no peer Pod**; RDMA rails are empty. Historical peer tests in sections 21/23 do not describe the current topology.
+
+| Counter | Pre-load snapshot | Final snapshot | Delta |
+|---|---:|---:|---:|
+| `racer_requests_total` | 25,509 | 29,365 | **+3,856** |
+| `racer_disk_hits_total` | 25,810 | 29,606 | **+3,796** |
+| `racer_memory_hits_total` | 124 | 184 | **+60** |
+| `racer_peer_hits_total` | 0 | 0 | **0** |
+| `racer_origin_fills_total` | 3,649 | 3,649 | **0** |
+| `racer_disk_publications_total` | 3,649 | 3,649 | **0** |
+| `racer_delivery_bytes_total` | 433,942,034,968 | 498,481,494,336 | **+64,539,459,368** |
+| `racer_disk_class_read_payload_bytes_total{classification="owned"}` | 431,945,546,264 | 495,478,372,672 | **+63,532,826,408** |
+| `racer_disk_indexed_payload_bytes` | 61,066,575,656 | 61,066,575,656 | **0** |
+
+Nonowned disk-read bytes, peer verified responses, passthrough local-origin fills, request errors, dirty discards, dirty-ciphertext admission usage, pending disk writes and pending payload bytes were all **0 → 0**. All selected counters were also unchanged during the read-only inspection itself.
+
+- **Physical backing:** the hardware claim maps **`259:1 → nvme0n1`**, a **Microsoft NVMe Direct Disk**, capacity **960,197,124,096 bytes**; dataplane PID1 has multiple open FDs to `/host/dev/nvme0n1`, and its startup log explicitly says `raw-device storage devices=1 workers=16`. An empty filesystem slabs directory does not negate a raw-device backend.
+- **Observed source:** disk **+3,796**, memory **+60**, peer/origin/publications **+0** support **high-confidence predominantly local warm raw-NVMe-backed cache**, plus a small local-memory component. Lifetime origin/publication counts of 3,649 describe previous cold population, not new weight fills in this window. There is no observed active peer/RDMA weight path.
+- **Byte accounting:** delivery minus owned-class disk read is **1,006,632,960 bytes = 0.9375 GiB**, consistent with 60 local memory hits. Dataplane `owned` disk classification is not the RunAI `owned` tensor API. Client delivery bytes are not peer traffic.
+- **Attribution limit:** delivery is approximately **1.0569×** the complete model size, and disk-read bytes also exceed one model copy. This broad window is **not exact per-load tracing**; do not force all bytes onto this startup or derive an exact per-load hit rate/physical disk rate. Aggregate resident bytes equaling the model size do not guarantee every object or future request is cached.
+- **Blob limit:** zero origin-fill delta constrains the observed Racer path; it does **not** exclude Blob HEAD/metadata, bypass traffic outside these counters, or other unobserved traffic. This inspection actively made only shard HEAD requests, not weight-payload reads. “No new observed Racer origin weight fills” is not “no Blob access.”
+
+### 28.5 Comparisons, validation and conclusion
+
+Negative elapsed change means the current stream is shorter. Baselines must remain distinct:
+
+| Reference | Runtime / OMP / provider concurrency | Stream | Current elapsed change |
+|---|---|---:|---:|
+| Section 27, same configuration | RunAI 0.17.1 / unset / 16 | 18.89 s | **+0.12 s / +0.635%** |
+| 10:56 inspection of 09:41 startup | RunAI 0.16 / unset / 16 | 37.04 s | **-48.68%** |
+| Section 26 | RunAI 0.16 / 1 / 16 | 19.47 s | **-0.46 s / -2.36%** |
+| Section 25 | RunAI 0.16 / 1 / 64 | 20.11 s | **-5.47%** |
+
+Full model loading versus section 27 changes **25.096917 → 25.194532 s**, only **+0.097615 s / +0.389%**. The same-configuration repeats are in the same performance range; these single observations establish **neither a meaningful regression nor statistical significance**. The 37.04-second OMP-unset baseline and section 26's 19.47-second OMP=1 baseline are different runs. Version/image/OMP differences and uncontrolled cache/CPU activity prevent attributing older comparisons solely to clone avoidance. Historical peer runs also differ in topology and are not controlled local-versus-peer comparisons.
+
+Before publication, an independently executable validator was rerun against the private raw evidence: **73 checks PASS, 72 evidence-file SHA256 hashes verified**. It checks timing/byte arithmetic, identities, spec/image comparisons, runtime/API evidence, HEAD metadata, source counters and their limitations. Only the appended Markdown section is committed; all previous report bytes are preserved.
+
+**Bottom line:** a new **RunAI 0.17.1 / OMP unset / provider concurrency16** startup reproduced **19.01-second streaming, 25.194532-second full model loading and 2.991724380 GiB/s logical throughput**, predominantly from the same local warm raw-NVMe-backed cache. The **169-second** overall startup gain versus section 27 came before the main container started, not from weight loading. No cluster changes or additional loads were performed for this report.
