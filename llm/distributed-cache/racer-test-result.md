@@ -1884,3 +1884,124 @@ Against the immediate previous Pod, streaming improved by **4.12 seconds**, and 
 Against section 19, throughput remains **45.05% lower**; against sections 21 and 23, it is **17.94% and 15.28% lower**. The historical comparisons differ in threading environment, software/image, sidecar resources, cache topology or cache history. They establish neither a causal version regression nor a physical NVMe slowdown, and do not isolate a peer-cache penalty.
 
 **Bottom line:** this startup achieved **35.67-second CPU streaming from strongly evidenced local warm raw-NVMe-backed cache**, with an explicitly verified **provider concurrency increase to 64** and **unchanged immediate-prior images, packages and sidecar resources**. External OMP remains unset; the post-load serving-thread reduction must not be confused with the older pre-load OMP=1 setting. No controlled experiment or new benchmark was performed by this analysis.
+
+## 25. December 6, 05:42 model-0 startup: OMP_NUM_THREADS=1, 20.11-second local warm-cache streaming
+
+### 25.1 Result and observation scope
+
+The latest observed `racer-model-0` startup streamed **Qwen3-Coder-30B-A3B-Instruct** weights to CPU in **20.11 seconds**, with **2.828080 GiB/s** effective file-byte throughput. Full vLLM model loading took **26.610134 seconds**. Evidence strongly supports reuse of **populated same-node, raw-NVMe-backed Racer cache**, with no new origin fills or peer hits in the identity-continuous observation window.
+
+Read-only collection ran on **December 6, 2026, 07:19:14–07:20:18 UTC**. This is a **new Pod/startup**, not a reinspection of the section 24 Pod: current UID `5d473382-7b25-458a-80c2-4ba482577df2`, created **05:42:14 UTC**, replaces the previous UID `afcdef02-6566-44bd-9b72-cf8aae7f170b`, created at 03:56:16. Current identity remained stable during inspection; Ready=True and all main-container/restartable-sidecar restart counts were zero. Both observations use the same GPU node, **Standard_NC24ads_A100_v4 / NVIDIA A100 80GB PCIe**.
+
+The inspection did **not** modify or restart the workload, download weight payload, generate inference traffic, or initiate a benchmark. The startup benchmark below is an existing workload probe. Historical comparisons use the report through section 24 at [commit `4d760fdc8a0d1be35ce551c53efa4600d3ea1ef7`](https://github.com/andyzhangx/demo/blob/4d760fdc8a0d1be35ce551c53efa4600d3ea1ef7/llm/distributed-cache/racer-test-result.md).
+
+### 25.2 PARAMETER CHANGE: add OMP_NUM_THREADS=1; concurrency stays 64
+
+**Compared with section 24, the only substantive Pod-spec change is adding `OMP_NUM_THREADS=1` to the main container.** This was verified by comparing the complete specs, matching environment variables by name and normalizing generated ServiceAccount projected-volume/mount names. The comparison includes both restartable init-container sidecars, `racer-object` and `lmcache-mp-server`, not just `spec.containers`.
+
+```diff
+ # racer-model container environment
++- name: OMP_NUM_THREADS
++  value: "1"
+ # Unchanged:
+ - name: KAITO_RACER_MAX_CONCURRENCY
+   value: "64"
+```
+
+| Setting / observed runtime | Section 24: 03:56 startup | Current: 05:42 startup | Change |
+|---|---|---|---|
+| **External `OMP_NUM_THREADS`** | **Unset** | **`1`** | **Added before model loading** |
+| Provider `KAITO_RACER_MAX_CONCURRENCY` | `64` | `64` | Unchanged; not another 16-to-64 change |
+| `MKL_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `TORCH_NUM_THREADS` | All unset | All unset | Unchanged |
+| `KAITO_RACER_PAGE_CACHE_PAGES` | Unset | Unset | No page-count tuning change |
+| RunAI concurrency / chunk-size / memory overrides | Unset | Unset | Unchanged |
+| `SPT_NOENV` / Azure cache enabled | `1` / `1` | `1` / `1` | Unchanged |
+| vLLM / PyTorch | `0.34.0` / `2.14.0+cu130` | Same | Unchanged |
+| LMCache / RunAI Model Streamer | `0.5.9+kaito.1` / `0.16.0` | Same | Unchanged |
+| Main-container resources | GPU request/limit `1/1`; no CPU/memory requests or limits | Same | Unchanged |
+| `racer-object` CPU request / limit | `100m / 2` | `100m / 2` | Unchanged |
+| `racer-object` memory request / limit | `128Mi / 512Mi` | `128Mi / 512Mi` | Unchanged |
+| `lmcache-mp-server` resources | `{}` | `{}` | Unchanged |
+| All container imageIDs; commands/args; remaining spec settings | Same as current | Same as previous | Unchanged |
+
+The actual provider-mapped **EngineCore PID112** confirms **`OMP_NUM_THREADS=1` and provider concurrency=64**. All three immutable container imageIDs and the provider SHA256 match section 24; the provider remains `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d`. Package versions above were checked in the main container and LMCache sidecar. `racer-object` has no Python interpreter; its imageID was verified without installing tools or inferring a Python-package inventory.
+
+In section 24, the log reduced Torch threads **24 → 1 only after model loading**, for serving. That is not equivalent to the current external OMP=1 setting present at process startup. This observation is consistent with the approximately 20-second OMP=1 regime in section 19, but a single before/after pair is **not a controlled causal proof**: background contention and cache history were not held constant through interleaved repeated trials.
+
+### 25.3 Exact timing evidence and throughput
+
+The following lines match the captured current log exactly:
+
+```text
+2026-12-06T05:43:30.550952932Z INFO 12-06 05:43:30 file_streamer.py:69] [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 20.11s, 2.8 GiB/s
+2026-12-06T05:43:32.492367162Z (EngineCore pid=112) INFO 12-06 05:43:32 [model_runner.py:441] Model loading took 56.93 GiB memory and 26.610134 seconds
+2026-12-06T05:44:07.856060580Z (EngineCore pid=112) INFO 12-06 05:44:07 [monitor.py:62] [backbone] torch.compile took 34.35 s in total
+2026-12-06T05:44:55.555014781Z (EngineCore pid=112) INFO 12-06 05:44:55 [core.py:451] init engine (profile, create kv cache, warmup model) took 83.03 s (compilation: 34.35 s)
+2026-12-06T05:46:15.990252290Z KAITO_BENCHMARK 2026-12-06T05:46:15Z benchmark_window elapsed_sec=65.4 delta_gen=50371 delta_prompt=437928
+2026-12-06T05:46:16.039305525Z KAITO_BENCHMARK 2026-12-06T05:46:16Z drain_done elapsed=0.0s total_phase_elapsed=70.4s
+```
+
+Read-only HEAD metadata again confirms **16 safetensors objects totaling 61,066,575,656 bytes = 56.872680463 GiB**; sizes and ETags match the prior observation. Effective throughput is `61,066,575,656 / 2^30 / 20.11 = 2.828080 GiB/s = 3.036627 GB/s`. This uses complete file bytes, not the tensor-only index total or vLLM's 56.93-GiB memory footprint. It is not measured physical NVMe/NIC/GPU bandwidth or inference tokens/s.
+
+| Metric / milestone | Section 24 | Current |
+|---|---:|---:|
+| CPU streaming | 35.67 s | **20.11 s** |
+| Complete model loading | 42.153112 s | **26.610134 s** |
+| Subsequent engine initialization | 80.68 s | 83.03 s |
+| Compilation, included in engine initialization | 32.29 s | 34.35 s |
+| Existing benchmark measurement window | 65.3 s | 65.4 s |
+| Existing broader benchmark/drain phase | 70.4 s | 70.4 s |
+| Pod creation → Ready | 252 s | **242 s** |
+| Main-container start → Ready | 241 s | **231 s** |
+
+Current milestones: Pod created **05:42:14**, main container started **05:42:25**, stream completed **05:43:30.551**, model loading completed **05:43:32.492**, engine initialization completed **05:44:55.555**, and Ready condition timestamp **05:46:16 UTC**. The Ready timestamp has second precision; do not infer an ordering contradiction from the benchmark completion's fractional seconds within that same second.
+
+Streaming is nested in model loading, and compilation is nested in engine initialization; do not add all four timers. Model loading plus subsequent engine initialization totals **109.640134 seconds**, not the entire startup. Engine-complete-to-Ready is approximately **80.44 seconds**, largely occupied by the existing benchmark phase. Thus **242 seconds is not model-download time**. Faster streaming does not produce an identical readiness reduction because the other phases also vary.
+
+### 25.4 Weight source: populated local raw-NVMe cache, not observed peer/origin refill
+
+The same local dataplane retained UID `7590390a-22f1-4413-8509-9ced92bd75dd`, containerID, running start time and zero restarts across the historical and current initial/final snapshots. All checked cumulative counters are monotonic; differences below do not cross a process reset.
+
+The nearest historical window is **05:20:14.089735–07:20:16.816834 UTC**, approximately **120 minutes**, covering this startup but **not aligned to its 20.11-second stream**. Core counters did not change during the current inspection itself.
+
+| Dataplane counter | Previous snapshot | Current snapshot | Delta |
+|---|---:|---:|---:|
+| Disk hits | 7,388 | 11,067 | **+3,679** |
+| Origin fills | 3,649 | 3,649 | **0** |
+| Peer hits / memory hits | 0 / 0 | 0 / 0 | **0 / 0** |
+| Delivery bytes | 184,709,676,408 | 246,279,568,544 | **+61,569,892,136** |
+| Owned disk-read payload bytes | 123,643,100,752 | 185,212,992,888 | **+61,569,892,136** |
+| Indexed disk payload bytes | 61,066,575,656 | 61,066,575,656 | **0** |
+| Disk publications | 3,649 | 3,649 | **0** |
+| Request errors / dirty discards / pending bytes | 0 / 0 / 0 | 0 / 0 / 0 | **0 / 0 / 0** |
+
+Delivery growth equals owned disk-read payload growth, both **one complete model plus 480 MiB**. The extra bytes do not change the model size; their precise cause is unknown without per-request tracing. Do not divide this broad-window delta by 20.11 seconds, report lifetime totals as this startup's bytes, or convert hit counts into exact byte percentages.
+
+The active backend is established by three agreeing observations:
+
+1. Hardware diagnostics report Racer's claim on **device `259:1` → `nvme0n1`, Microsoft NVMe Direct Disk**.
+2. The running dataplane holds **`/proc/1/fd/12 -> /host/dev/nvme0n1`**, plus other FDs on the same device.
+3. Its startup log records **raw-device storage: 1 device, 16 workers, 894 segments, 1,073,741,824 bytes per segment**.
+
+The `/var/lib/racer/slabs` directory resolving to the OS root disk in `df` does not override this active raw-device evidence. Only one Racer DaemonSet dataplane is currently present and active RDMA rails are empty; this observation must not be described as peer/RDMA loading.
+
+**Source assessment:** strong evidence for **warm local raw-NVMe-backed Racer cache → provider → RunAI CPU stream**, with no observed new origin fills or peer hits. Blob remains the logical object namespace and historical origin; zero new origin fills does not mean no Blob metadata/config/tokenizer access or rule out every possible bypass request. The approximately two-hour window may contain unrelated traffic and cannot establish exact per-load source fractions. Nor do logical disk-read counters distinguish physical NVMe I/O from possible OS page-cache service.
+
+### 25.5 Historical comparison and interpretation
+
+All effective rates below use the same complete-file byte total.
+
+| Observation | External OMP | Provider concurrency | CPU stream | Effective GiB/s |
+|---|---|---:|---:|---:|
+| **Current 05:42 startup, local warm cache** | **1** | **64** | **20.11 s** | **2.828080** |
+| Section 24, previous 03:56 startup, local warm cache | Unset | 64 | 35.67 s | 1.594412 |
+| Earlier 03:21 startup, documented in section 24 | Unset | 16 | 39.79 s | 1.429321 |
+| Section 19, historical local warm cache | 1 | 64 | 19.60 s | 2.901667 |
+| Section 21, historical peer-dominant load | 1 | 16 | 29.27 s | 1.943037 |
+| Section 23, historical peer-dominant load | 1 | 16 | 30.22 s | 1.881955 |
+
+Relative to section 24, streaming is **15.56 seconds / 43.62% shorter**, with **77.37% higher** effective throughput, alongside the verified addition of external **OMP=1**. Model loading is **15.542978 seconds shorter**; creation-to-Ready improves by **10 seconds**, not 15.56 seconds.
+
+The current stream is only **0.51 seconds / 2.60% longer** than section 19's 19.60-second observation, with **2.54% lower** effective throughput. This is a return to approximately 20-second observed performance, not proof of statistical equivalence. The current `racer-object` CPU request/limit remains **100m/2**, rather than section 19's **4/8**, and historical software/image versions differ. Historical peer runs also differ in topology and cache history and are not controls for a peer penalty.
+
+**Bottom line:** adding **`OMP_NUM_THREADS=1`**, while keeping concurrency64, imageIDs, packages and sidecar resources unchanged, coincides with **20.11-second local warm-cache streaming**. The source remains strongly evidenced **local raw NVMe**, not a newly observed Blob fill or peer hit. Repeated interleaved tests with adjacent counters would be needed for stronger causal attribution; no such extra load or benchmark was initiated during this inspection.
