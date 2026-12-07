@@ -109,6 +109,125 @@ DACS 的典型路径是：
 
 ---
 
+### 2.1 当前 KAITO POC 的 client 通信方式对比（2026-12-07 补充）
+
+**范围限定：** 以下比较的是已核查的 Racer native-streaming POC，与本仓库 [DACS client 配置](./dacs.md)、[DACS 接入 KAITO](./enable-dacs-in-kaito-workspace.md) 记录的 RunAI + native client 接入方式。不是声称所有 DACS/Racer 版本都只有这一种通信实现，也不是重新对 DACS 集群做了一次现场协议抓包。两条路径都可消费已镜像到 Azure Blob 的模型；本文对 HuggingFace 下载服务的选型建议不能替代这两条实际 POC 路径的部署说明。
+
+**核心区别：Racer POC 先连同 Pod 的 HTTP sidecar，再经同节点 Unix domain socket（UDS）访问 dataplane；DACS native client 在应用进程内按 locator 选择缓存服务器，通过 TCP 网络 RPC 访问。** 本仓库实际 DACS 注入示例使用 OCI ImageVolume 提供动态库，而非 hostPath socket；不要把“库挂载”和“通信端点”混为一谈。
+
+#### Racer：本地 HTTP sidecar → 同节点 UDS → dataplane
+
+```text
+vLLM / RunAI Streamer
+  │ 进程内加载 /opt/kaito/racer/libkaito_racer_cache.so
+  ▼
+HTTP：http://127.0.0.1:18080
+  ▼
+同 Pod 的 racer-object sidecar
+  │ Unix domain socket
+  │ /run/racer/kaito-model-cache/client/socket
+  ▼
+同节点 Racer dataplane（unbounded-system namespace）
+  ├─ 本地 memory / NVMe 或其他配置的磁盘缓存
+  ├─ 远端 peer
+  └─ cache miss → origin → Azure Blob
+```
+
+当前 provider 配置为 `KAITO_RACER_ENDPOINT=http://127.0.0.1:18080`；`racer-object` 以 `sidecar --api=azure --cache=kaito-model-cache --listen=127.0.0.1:18080` 启动。HTTP 地址是 Pod 内的 loopback，不是跨节点的 Racer server 地址。peer 访问和 origin 回源在此接口之后的 Racer 缓存路径处理。
+
+Racer DaemonSet 挂载宿主机 `/run/racer`，模型 Pod 的 sidecar 仅挂载对应 cache 的 client 子目录：
+
+```yaml
+# Pod volumes 中的片段
+- name: racer-client
+  hostPath:
+    path: /run/racer/kaito-model-cache/client
+    type: Directory
+
+# racer-object 的 volumeMounts 中的片段
+- name: racer-client
+  mountPath: /run/racer/kaito-model-cache/client
+  readOnly: true
+```
+
+`racer-client` 只是 volume 名称，不是独立服务或 client 进程。两个 namespace 下的 Pod 看到同一节点的同一宿主机 socket，因此不需要通过 Kubernetes Service DNS/ClusterIP 寻找对方。目录本身不保存模型权重；模型 sidecar 也不直接挂载 NVMe 设备。现场核查与完整说明见 [Racer + KAITO 设计文档 §6.2.1](./racer-kaito-design.md)。
+
+#### DACS：进程内 native client → locator → 网络缓存服务
+
+```text
+vLLM / RunAI Streamer
+  │ 进程内加载 libStorageDirect.so
+  ▼
+DACS native client
+  ├─ locator / 配置确定 server 列表并选择目标
+  │    │ TCP 网络 RPC
+  │    ▼
+  │  本机或远端 DACS server
+  │
+  └─ cache miss → 根据当前 client 策略访问 Blob
+                  └─ 按配置触发 populate / 回填
+```
+
+本仓库实际 DACS 文档记录的是 discovery Service 加 server 端口，而不是固定的 `21212` 地址列表：
+
+```yaml
+# 来自 dacs.md 的连接配置示例；不是本次对当前 DACS 集群的查询
+- name: CACHE_DISCOVERY_URL
+  value: cache-sample-discovery.dacs-cache-system.svc.cluster.local
+- name: CACHE_SERVER_PORT
+  value: "9065"
+```
+
+client 从 discovery 服务引导获取 server 列表，再访问发现的 CacheServer，例如 `cache-sample-0.cache-sample.dacs-cache-system.svc:9065`。另一份接入记录使用 `cacheserver-discovery` 作为 Service 名称，具体名称由部署决定。文档记录了 TCP 端口及 `Download` / `Upload` RPC；**仅凭这些记录不能进一步断言这条模型权重链路一定是 gRPC**，也不能把 KV connector 的配置直接当作模型加载配置。
+
+DACS 动态库的实际注入示例是 **OCI ImageVolume**：
+
+```yaml
+spec:
+  volumes:
+    - name: cache-client
+      image:
+        reference: <dacs-client-image>
+        pullPolicy: IfNotPresent
+  containers:
+    - name: model
+      volumeMounts:
+        - name: cache-client
+          mountPath: /opt/cache-client
+          readOnly: true
+      env:
+        - name: RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_LIB
+          value: /opt/cache-client/usr/local/lib/python3.10/dist-packages/dacs_client/libStorageDirect.so
+```
+
+这是将库文件提供给应用 `dlopen`，不是把 socket 暴露给应用，也不是一个负责转发数据的 sidecar 容器。动态库也可打包进兼容的 runtime 镜像，取决于集成方案；这些库分发方式本身不要求缓存 server 与 client 同节点。库 ABI、`LD_LIBRARY_PATH`、Kubernetes ImageVolume 支持与发现配置需要独立验证。
+
+#### 逐项对比
+
+| 维度 | 当前 Racer POC | 本仓库记录的 DACS native-client 集成 |
+|---|---|---|
+| 应用内加载库 | `libkaito_racer_cache.so` | `libStorageDirect.so` |
+| client 首先连接的组件 | 同 Pod 的 HTTP `racer-object` sidecar | locator 选定的 DACS server |
+| client 到缓存服务的关键入口 | sidecar → 同节点 UDS | native client → TCP 网络 RPC |
+| 挂载的内容 / 用途 | hostPath 暴露 cache-specific 通信 socket | OCI ImageVolume 提供 native library；不是 hostPath socket |
+| 是否要求本节点有可用缓存 daemon | 当前接入方式要求有本地 dataplane/socket | 网络访问远端 server 不天然要求同节点；库/配置仍须可用 |
+| 缓存路由 / peer 选择 | 本地 dataplane 后的 Racer 缓存路径 | client 的 locator/路由层选择缓存 server |
+| 跨 namespace 连接条件 | 同节点共享 socket 路径、文件系统及容器安全权限 | discovery Service/DNS、server 地址/端口可达及相应安全策略 |
+| 典型 miss 回源责任 | Racer 的服务侧 origin 路径 | 所述 client 模式在客户端访问 backing store，并按策略回填 |
+
+**回源责任不是仅仅换个传输协议。** [DACS server-side read-through 文档](./dacs-server-readthrough-proposal.md) 正是在提议将更多 miss 回源和合并责任移到 server；它是方案文档，不能据此把现有 client-direct 模式写成已经实现服务侧 read-through。实际 `DirectReadOnMiss`、populate 或 backoff 行为仍需依据所部署版本和配置核查。
+
+#### 部署、安全和性能上的含义
+
+- **Racer 更依赖节点级入口准备。** DaemonSet/cache placement 必须覆盖工作负载节点。`type: Directory` 不创建目录；改成 `DirectoryOrCreate` 只能创建空目录，不能产生可用 listener。目录/socket 存在也不等于服务已经就绪，需要连接重试与就绪诊断。
+- **DACS 更依赖 client 配置和网络可达性。** native library、discovery/locator、server 列表、路由、端口和网络策略需要匹配。库文件挂载成功不是缓存服务连通证明。
+- **namespace 不是两种路径的自动隔离墙。** Racer 的本地 UDS 通常不受标准 Kubernetes NetworkPolicy 控制，应限制 hostPath 挂载能力、cache-specific 路径和 Unix/SELinux/AppArmor 权限；DACS 网络路径需要核对相应网络与服务安全控制。两者完整的信任边界仍见本文第三节，不能由传输协议推出多租户隔离能力。
+- **Racer 的只读挂载不等于只读协议。** `readOnly: true` 限制目录文件系统修改；Linux 上在权限允许时，仍能连接 socket 并双向发送/接收。主容器不需要因此获得整棵 `/run/racer` 或宿主机块设备访问权。
+- **不能仅数通信层就断言性能高低。** 当前 Racer adapter 增加了 HTTP sidecar 这一层；DACS native client 的图示路径没有这层 adapter sidecar。但实际还取决于数据拷贝、请求粒度、并发、线程行为、缓存命中与回源策略。UDS 不自动等于全链路零拷贝，网络 RPC 也不自动代表更慢。
+- **已有吞吐测试不是通信协议的单变量 A/B。** [测试报告](./racer-test-result.md) 中存在运行时、节点、热/冷缓存和持久化状态差异，不能把吞吐比率全部归因于 HTTP/UDS 或 RPC 的选择，也不能把 CPU streaming 吞吐当作物理链路带宽。
+
+---
+
 ### 3. 对源站适配的自然程度不同
 
 这点对 KAITO 最关键。
