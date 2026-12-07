@@ -4,7 +4,7 @@
 
 ### Racer vs DACS: three cache scenarios
 
-| Scenario | Racer throughput (latest available per scenario) | DACS throughput | Racer / DACS throughput |
+| Scenario | Racer throughput | DACS throughput | Racer / DACS throughput |
 |---|---:|---:|---:|
 | **1. Origin fill / first-start scenario — DACS partial-cold baseline, not zero-cache** | **0.48 GiB/s** | **0.27 GiB/s** | **1.758×** |
 | **2. Same-node warm cache / inference restart scenario** | **3.03 GiB/s** | **2.25 GiB/s** | **1.345×** |
