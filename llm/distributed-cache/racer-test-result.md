@@ -4,6 +4,8 @@
 
 ### Racer vs DACS: three cache scenarios
 
+**Racer test runtime:** the latest **same-node and cross-node warm-cache results** below were measured with **vLLM 0.34.0 and CUDA 13.0** (PyTorch `2.14.0+cu130`). The **origin-fill row is a historical observation from the earlier vLLM 0.32.0 / CUDA 12.9 stack**, not a new origin-fill test on the latest runtime. The three rows therefore do not all share the same software baseline.
+
 | Scenario | Racer throughput | DACS throughput | Racer / DACS throughput |
 |---|---:|---:|---:|
 | **1. Origin fill / first-start scenario — DACS partial-cold baseline, not zero-cache** | **0.48 GiB/s** | **0.27 GiB/s** | **1.758×** |
