@@ -1,6 +1,6 @@
 # Racer + KAITO 模型分发与流式加载设计
 
-> 状态：设计提案，尚未完成端到端实现或性能验证。更新：2026-10-24。
+> 状态：主体保留 2026-10-24 设计提案基线；2026-12-07 补充 §6.2.1 已部署 POC 的 hostPath / UDS 通信核查。原基线中的“待开发/未验证”描述按当时版本理解，不代表 POC 当前状态，也不表示 KAITO 已原生产品化。
 > 范围：AKS 上 KAITO 推理工作负载的模型准备与启动加速；第一阶段以 Azure Blob 中的不可变模型为源。
 > 本文补充 [KAITO + Racer 架构概览](./kaito-racer-integration-architecture.md)，区分已有上游能力与待开发组件。涉及主干能力时必须核对实际部署版本，不能仅凭主干代码认定运行镜像已支持。
 
@@ -481,6 +481,109 @@ spec:
 provider 的 loopback URL、允许的 account/container、timeout 和重试预算还需定义为自身配置，并与模板中的 `18080` 一致。**本文没有把尚不存在的 provider 配置冒充为 Run:ai 内置变量。** 示例资源只是起点，最终值由压测确定。
 
 必须确保最终生成的每一个需要加载模型的 Pod 都获得配置，包括 Ray leader/worker、tensor/pipeline parallel ranks，以及独立 prefill/decode replicas。不要只给入口 Pod 配置缓存。
+
+#### 6.2.1 已部署 POC：`racer-client` 如何跨 namespace 连接 dataplane
+
+**2026-12-07 实例核查补充。** 本节记录已部署 POC 的配置与只读现场观察，不把本文其余 2026-10-24 设计目标改称为已经产品化的 KAITO 功能。性能结果另见 [Racer 测试报告](./racer-test-result.md)。
+
+`racer-client` 是 Pod 的 **volume 名称**，不是一个 Service、独立进程或 Kubernetes client。真正发起本地缓存请求的是模型 Pod 内的 **`racer-object` sidecar**；它通过挂载在同一节点上的 **Unix domain socket（UDS）** 连接 `unbounded-system` 中的 Racer dataplane Pod。这里不通过跨 namespace 的 Service DNS 或 ClusterIP。
+
+```text
+同一 Kubernetes 节点
+│
+├─ default namespace：racer-model-0
+│  ├─ racer-model：vLLM / RunAI Streamer
+│  │    └─ libkaito_racer_cache.so
+│  │         │ HTTP：http://127.0.0.1:18080（Pod 内 loopback）
+│  └─ racer-object sidecar
+│            │ Unix domain socket
+│            ▼
+│     /run/racer/kaito-model-cache/client/socket
+│            │ cache-specific hostPath 挂载
+│            ▼
+├─ 宿主机：/run/racer/kaito-model-cache/client/socket
+│            ▲
+│            │ /run/racer hostPath 挂载
+└─ unbounded-system namespace：本节点 Racer DaemonSet Pod
+   └─ dataplane
+        ├─ 本地内存页 / NVMe 或其他配置的磁盘缓存
+        ├─ 远端 peer（独立的跨节点网络路径）
+        └─ cache miss → origin → Azure Blob
+```
+
+上图箭头表示请求路径；响应数据沿对应连接返回。主容器不需要直接挂载这个 socket 目录，也不直接挂载 Racer 的 NVMe 缓存盘。`kaito-model-cache` 是此 POC 的 cache 名称，不是固定保留名称；应与实际 cache binding 一致。
+
+**DaemonSet 侧的关键挂载片段：**
+
+```yaml
+spec:
+  template:
+    spec:
+      volumes:
+        - name: sockets
+          hostPath:
+            path: /run/racer
+            type: DirectoryOrCreate
+      containers:
+        - name: dataplane
+          volumeMounts:
+            - name: sockets
+              mountPath: /run/racer
+```
+
+**模型 Pod 侧的关键挂载片段：** `racer-object` 在该部署中是 native sidecar，放在 `initContainers` 下并设置 `restartPolicy: Always`。以下仅展示通信相关字段，不是完整可直接应用的 Pod：
+
+```yaml
+spec:
+  volumes:
+    - name: racer-client
+      hostPath:
+        path: /run/racer/kaito-model-cache/client
+        type: Directory
+  initContainers:
+    - name: racer-object
+      restartPolicy: Always
+      args:
+        - sidecar
+        - --api=azure
+        - --cache=kaito-model-cache
+        - --listen=127.0.0.1:18080
+      volumeMounts:
+        - name: racer-client
+          mountPath: /run/racer/kaito-model-cache/client
+          readOnly: true
+  containers:
+    - name: racer-model
+      env:
+        - name: RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED
+          value: "1"
+        - name: RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_LIB
+          value: /opt/kaito/racer/libkaito_racer_cache.so
+        - name: KAITO_RACER_ENDPOINT
+          value: http://127.0.0.1:18080
+```
+
+`KAITO_RACER_ENDPOINT` 是此 POC provider 的配置，不是 RunAI 通用内置参数；上面的库路径也是该实际 runtime 镜像路径，与前一节的早期设计占位路径应区别看待。部署时还需保留匹配的镜像、身份、资源、模型参数和其他 provider 设置。
+
+**为什么不同 namespace 也能访问？** Kubernetes namespace 划分 API 对象及相应的 RBAC/策略边界，不会把宿主机目录复制成 namespace 私有目录。两个 Pod 通过 hostPath 挂载的是同一节点上的同一个目录和 socket；只要文件系统权限及容器安全策略允许，sidecar 就可以使用该路径连接 dataplane。两者不需要共享 Pod IP、网络 namespace 或 `hostNetwork`。
+
+**现场观察（2026-12-07，约 13:41–13:43 UTC）：** 当时新启动的 `racer-model-0` 与同节点 `racer-jr7sd` 两侧均能看到同一个 client 目录中的 socket 类型条目：
+
+```text
+srw-rw-rw- ... socket
+```
+
+首字符 `s` 表示 Unix socket，而非普通模型文件。两边也观察到了同名的内部 `.racer-owned-...` socket 条目；内部名称不是稳定接口，不应写入部署配置。该次观察对应的是约 13:38 的新实例，不是此前 13:00 的模型加载实例；不能跨不同 Pod/节点实例拼接性能或命中计数。
+
+**运行条件与安全限制：**
+
+- **同节点是硬条件。** 每台节点自己的 `/run/racer/...` 是独立目录。工作负载必须调度到具有相应 cache socket 的 Racer 节点；DaemonSet 的 selectors、tolerations 和 cache placement 应覆盖 GPU 节点。
+- **`Directory` 不会创建目录。** 如果 dataplane/cache 尚未创建 client 目录，kubelet 的 hostPath 类型检查会失败。把它改成 `DirectoryOrCreate` 只能得到空目录，不能创建可用 socket，也不能代替 Racer 就绪检查。
+- **目录存在不代表服务可用。** 即使 socket 路径存在，listener 仍可能未就绪或进程正在重启。需要有界重试和连接/读取错误诊断，不能只检查 `ls` 或目录存在。
+- **`readOnly: true` 不代表通信单向。** 它限制挂载目录上的文件系统修改；Linux 上只要 socket 的访问权限和安全策略允许，客户端仍可以连接并双向发送/接收数据。它也不把 Racer 协议自动变成只读接口。
+- **这是通信目录，不是权重缓存目录。** 文件型 slab 或 raw NVMe 由 dataplane 管理，详见 [§2.1.1](#211-模型权重缓存实际保存在哪里)。挂载 client socket 不等于给模型 Pod 直接块设备访问权。
+- **不要仅依靠 namespace 或 NetworkPolicy 隔离。** 标准 Kubernetes NetworkPolicy 通常不控制这段文件系统 UDS 通信；还需限制谁能挂载 hostPath、使用哪些路径、socket/目录的 Unix 权限以及 SELinux/AppArmor 等策略，并结合 Racer 自身授权机制。现场观察到的 `srw-rw-rw-` 不是对外部进程可安全开放的建议，也不是完整授权审计。
+- **遵循最小挂载范围。** 模型 sidecar 只应获得经授权的 cache-specific `client` 子目录，不应因此扩大为整个 `/run/racer`、其他 cache 的 socket、origin socket 或宿主机设备目录。
 
 ### 6.3 启动和就绪
 
