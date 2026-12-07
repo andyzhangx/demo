@@ -2,7 +2,19 @@
 
 ## Summary
 
-For a direct comparison of **origin fill, same-node warm cache, and cross-node warm cache**, see [section 32](#32-racer-vs-dacs-three-cache-scenarios).
+### Racer vs DACS: three cache scenarios
+
+| Scenario | Racer throughput (latest available per scenario) | DACS throughput | Racer / DACS throughput |
+|---|---:|---:|---:|
+| **1. Origin fill / first-start scenario — DACS partial-cold baseline, not zero-cache** | **0.476 GiB/s** — Dec 2 | **0.271 GiB/s** (277.4 MiB/s logged) — Jul 31, 2026, 15:26 UTC | **1.758×** |
+| **2. Same-node warm cache / inference restart scenario** | **3.028 GiB/s** — Dec 7 model0 | **2.251 GiB/s** — Sep 12, host-local warm | **1.345×** |
+| **3. Cross-node warm cache / another inference pod on another node** | **2.123 GiB/s** — Dec 6 model2 | **1.822 GiB/s** — Sep 12, cross-node warm | **1.165×** |
+
+**Origin-fill baseline caveat:** the selected DACS observation is **July 31, 2026, 15:26 UTC**, **same-node**, with the **cache filling during the load**: **209.92 s**, **277.4 MiB/s (~0.271 GiB/s)**, approximately **30% cache / 70% Blob-direct by chunk count**, **not byte share**. It is **partial cold, not a fully empty-cache/100%-miss measurement**. The first row compares Racer's origin-fill observation with this explicitly selected DACS partial-cold baseline, not a controlled no-cache A/B test. Ratios use unrounded normalized rates; dates and configurations differ.
+
+See [section 32](#32-racer-vs-dacs-three-cache-scenarios) for source records, metric definitions and comparison limits. The detailed historical results below are retained separately.
+
+### Detailed historical results
 
 **Model:** Qwen/Qwen3-Coder-30B-A3B-Instruct, **56.87 GiB** of weights; all 16 object sizes and ETags rechecked for the latest historical-load inspection.
 
@@ -2646,32 +2658,29 @@ Private evidence validation records **169 checks PASS**. Publication preparation
 
 ## 32. Racer vs DACS: three cache scenarios
 
-This section directly compares the three requested inference-startup scenarios using the **latest available Racer observation for each cache path**, rather than applying the latest local-warm result to every scenario. DACS uses documented observations with matching cache-source/locality evidence and CPU-streaming timings. **No new benchmark, cache reset, pod restart or scale-out was performed to create this comparison.**
+This section directly compares the three requested inference-startup scenarios using the **latest available Racer observation for each cache path**, rather than applying the latest local-warm result to every scenario. DACS uses the explicitly selected **July 31, 2026, 15:26 UTC partial-cold** observation for the origin-fill comparison and the documented **September 12** host-local/cross-node warm observations. The first row is a mixed-cache historical baseline, **not a zero-cache measurement**. **No new benchmark, cache reset, pod restart or scale-out was performed to create this comparison.**
 
 ### 32.1 Measurement and selection rules
 
-- **Model:** `Qwen/Qwen3-Coder-30B-A3B-Instruct`, approximately **56.87 GiB**. Rates below use the report's common model-byte reference, **61,066,575,656 bytes**, divided by the recorded **RunAI CPU-streaming time**. DACS September 12 logs independently report this exact byte count; the August 24 cold log rounds the model size to 56.9 GiB, so its normalized rate is approximate, not a fresh byte/ETag verification.
+- **Model:** `Qwen/Qwen3-Coder-30B-A3B-Instruct`, approximately **56.87 GiB**. Rates below use the report's common model-byte reference, **61,066,575,656 bytes**, divided by the recorded **RunAI CPU-streaming time**. DACS September 12 logs independently report this exact byte count; the July 31 partial-cold log rounds the model size to 56.9 GiB and logs **277.4 MiB/s**, consistent with the displayed **~0.271 GiB/s**. This normalization is not a fresh byte/ETag verification of the historical model.
 - **Metric:** effective complete-model CPU-streaming throughput in **GiB/s**. This is not physical NVMe/network bandwidth, token-generation throughput, full model-loading throughput, Pod-to-Ready throughput, or a cache-warmer's separate fill rate.
-- **Direct ratio:** `Racer throughput / DACS throughput = DACS streaming time / Racer streaming time`, using the common size reference. **Above 1 means Racer was faster in these observations; below 1 means DACS was faster.** This is different from the Summary table's December 4 same-node reference column.
+- **Direct ratio:** `Racer throughput / DACS throughput = DACS streaming time / Racer streaming time`, using the common size reference. **Above 1 means Racer was faster in these observations; below 1 means DACS was faster.** This is different from the detailed historical-results table's December 4 same-node reference column.
 - **Latest is per scenario:** Racer's most recent documented origin-fill observation is **December 2**, same-node warm load **December 7**, and cross-node peer-dominant load **December 6**. The December 7 **08:25 UTC** inspection reconfirmed the existing **02:08 load**; it is not another run. There is **no newer origin-fill measurement of the latest deployed Racer/vLLM/RunAI configuration** in this report.
 
 ### 32.2 Direct throughput comparison
 
-| Requested scenario | Racer latest applicable CPU stream | Racer throughput | DACS applicable CPU stream | DACS throughput | Racer / DACS throughput |
-|---|---:|---:|---:|---:|---:|
-| **1. Origin fill / first inference startup with no pre-populated model cache** | **119.43 s** — Dec 2 origin-fill observation | **0.476 GiB/s** | **41.80 s** — Aug 24 `6tgdc-0`, zero client-cache hits | **~1.361 GiB/s** (log: 1.4) | **~0.350×** — DACS approximately **2.86×** faster |
-| **2. Same-node warm cache / inference restart scenario** | **18.78 s** — Dec 7 model0, 02:08 load | **3.028 GiB/s** | **25.26 s** — Sep 12 `zcbc2-0`, host-local warm | **2.251 GiB/s** (log: 2.3) | **1.345×** — Racer **34.5%** higher throughput |
-| **3. Cross-node warm cache / another inference pod on another node** | **26.79 s** — Dec 6 model2, remote warm-NVMe peer | **2.123 GiB/s** | **31.21 s** — Sep 12 `9gvk7-0`, cross-node warm | **1.822 GiB/s** (log: 1.8) | **1.165×** — Racer **16.5%** higher throughput |
+The compact comparison table is placed **at the beginning of [Summary](#summary)**, before the detailed historical results. It shows throughput and the direct Racer/DACS ratio, without CPU-stream-time columns.
 
-These are **historical observed comparisons, not a controlled product benchmark**. The cold-row result is retained even though Racer is slower; the latest warm result must not be substituted into the cold row.
+For the selected observations, Racer/DACS throughput is **1.758× for the origin-fill versus DACS partial-cold row**, **1.345× for same-node warm cache**, and **1.165× for cross-node warm cache**. These are **historical observed comparisons, not a controlled product benchmark**. The origin row deliberately retains the selected mixed-cache DACS baseline and must not be described as a matched zero-cache test.
 
 ### 32.3 Scenario evidence and boundaries
 
-**1. Origin fill — first-start/no-pre-populated-cache scenario**
+**1. Origin fill — first-start scenario, using the selected DACS partial-cold baseline**
 
 - **Racer:** [section 18.5](#185-historical-comparison-including-december-2-origin-fill) preserves the **December 2, 02:18 startup** and its **119.43-second CPU stream**. The dataplane recorded **3,649 origin fills**, **3,649 disk publications** and **61,066,575,656 encrypted bytes**, supporting a full-model origin-fill/cache-persist lifecycle. It also recorded **30 disk hits / 480 MiB** of additional cache reads. These are lifetime snapshots, not a controlled, isolated 100%-miss trace. The cause of earlier cached entries not being reused was not established; this observation is the closest recorded Racer first-start data path, not proof that the test deliberately began with every cache empty.
-- **DACS:** the [August 24 `6tgdc-0` timing evidence](dacs-test-result.md#timing-evidence-for-6tgdc-0-uncached-blob-direct) records **41.8 s**, `PrefetchCache=0`, `RemoteCache=0`, `RemoteClient=19787`, and metadata `CacheHit=0 / CacheMiss=16`. DACS injection was enabled. The source documents this first run warming the cache, followed by two 100%-cache-hit runs; it is **not the August 25 plain RunAI/no-DACS baseline**. Its client-side Blob-direct path is not a measurement that isolates the same synchronous cache-persistence work as Racer.
-- **Excluded from this row:** the **July 31 15:26 partial-cold** DACS result (**209.92 s / 0.271 GiB/s**, approximately 30% cache / 70% Blob-direct by chunk count) remains in Summary as historical context, but **is not a no-cache baseline**. The later **August 29 pre-warmer** has separate fill and warm-stream phases; neither its warm-only **16.99 s** nor its combined approximately **74 s** is interchangeable with a cold main-container CPU-stream timing. No fully controlled zero-hit, equal-software/equal-persistence cold A/B pair is available here.
+- **DACS:** the [July 31, 2026, 15:26 UTC partial-cold record](dacs-test-result.md#2026-07-31-1526-utc--qwen3-coder-30b-a3b-instruct-66nj8-0-partial-cold-cache-empty-after-restart) places the workload on the **same node as `cache-sample-0`**. The cache had restarted at **15:08 UTC with an empty snapshot** and was filling while the model loaded. CPU streaming took **209.92 s**, with **277.4 MiB/s (~0.271 GiB/s)** logged; full model loading separately took **211.007970 s**.
+- **Mixed-source evidence:** `ReadChunk Total=20729`, `PrefetchCache=17`, `RemoteCache=6169`, `RemoteClient=14543`, `ZeroCopy=0`. Cache categories total **6,186 chunks (29.84%)**, versus **14,543 Blob-direct chunks (70.16%)**. These are **chunk-count percentages, not measured byte shares**. Because placement was co-located, the `RemoteCache` category does not mean cross-node peer traffic here. This supports a **partial-cold/cache-filling** classification, not a 100%-miss no-cache claim.
+- **Selection and comparison boundary:** this row uses the requested July 31 observation rather than the separate **August 24 `6tgdc-0` 41.8-second zero-client-cache-hit observation**. The latter remains documented in the DACS source but is not the selected baseline in this table. Racer's **119.43 s** versus DACS's **209.92 s** gives **209.92 / 119.43 ≈ 1.7577**, approximately **1.758×** effective throughput. The dates, software, cache states and persistence paths differ; **no fully controlled zero-hit, equal-software/equal-persistence cold A/B pair is established**. DACS's separately estimated **300 MB/s** background fill rate and its later pre-warmer timings are not substitutes for this CPU-streaming metric.
 
 **2. Same-node warm cache — restart scenario**
 
@@ -2687,6 +2696,6 @@ These are **historical observed comparisons, not a controlled product benchmark*
 
 ### 32.4 Interpretation
 
-For the selected observations, **Racer is approximately 1.35× faster with same-node warm cache and 1.16× faster with cross-node warm cache; DACS is approximately 2.86× faster in the historical no-pre-populated-cache/origin-path comparison**. These are numerical comparisons of effective streaming throughput, not claims that cache design alone caused the differences.
+For the selected observations, **Racer has approximately 1.76× the throughput of the selected DACS partial-cold baseline in the origin-fill comparison, 1.35× with same-node warm cache, and 1.16× with cross-node warm cache**. The **1.76×** result is **not** a matched no-cache comparison: the DACS run had approximately **30% cache / 70% Blob-direct by chunk count**. These are numerical comparisons of effective streaming throughput, not claims that cache design alone caused the differences.
 
-The observations span **August/September versus December**, with different software versions, client settings, cache implementations and potentially different storage/network conditions. Racer's December 2 origin-fill run predates the tuning/runtime used for the latest warm runs. A defensible current cold-start comparison requires new controlled tests of both systems with verified cold payload caches and aligned before/after counters, while separately timing cache persistence/prewarming and CPU streaming. Such tests have **not** been run or authorized as part of this documentation update.
+The selected observations span **July/September versus December**, with different software versions, client settings, cache implementations and potentially different storage/network conditions. Racer's December 2 origin-fill run predates the tuning/runtime used for the latest warm runs. A defensible current cold-start comparison requires new controlled tests of both systems with verified cold payload caches and aligned before/after counters, while separately timing cache persistence/prewarming and CPU streaming. Such tests have **not** been run or authorized as part of this documentation update.
