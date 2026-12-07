@@ -6,11 +6,11 @@
 
 | Scenario | Racer throughput (latest available per scenario) | DACS throughput | Racer / DACS throughput |
 |---|---:|---:|---:|
-| **1. Origin fill / first-start scenario — DACS partial-cold baseline, not zero-cache** | **0.5 GiB/s** | **0.3 GiB/s** | **1.758×** |
-| **2. Same-node warm cache / inference restart scenario** | **3.0 GiB/s** | **2.3 GiB/s** | **1.345×** |
-| **3. Cross-node warm cache / another inference pod on another node** | **2.1 GiB/s** | **1.8 GiB/s** | **1.165×** |
+| **1. Origin fill / first-start scenario — DACS partial-cold baseline, not zero-cache** | **0.48 GiB/s** | **0.27 GiB/s** | **1.758×** |
+| **2. Same-node warm cache / inference restart scenario** | **3.03 GiB/s** | **2.25 GiB/s** | **1.345×** |
+| **3. Cross-node warm cache / another inference pod on another node** | **2.12 GiB/s** | **1.82 GiB/s** | **1.165×** |
 
-**Origin-fill baseline caveat:** the selected DACS observation is **July 31, 2026, 15:26 UTC**, **same-node**, with the **cache filling during the load**: **209.92 s**, **277.4 MiB/s (~0.271 GiB/s)**, approximately **30% cache / 70% Blob-direct by chunk count**, **not byte share**. It is **partial cold, not a fully empty-cache/100%-miss measurement**. The first row compares Racer's origin-fill observation with this explicitly selected DACS partial-cold baseline, not a controlled no-cache A/B test. Table throughput values are rounded to one decimal place; ratios use unrounded normalized rates, not the displayed rounded values. Dates and configurations differ.
+**Origin-fill baseline caveat:** the selected DACS observation is **July 31, 2026, 15:26 UTC**, **same-node**, with the **cache filling during the load**: **209.92 s**, **277.4 MiB/s (~0.271 GiB/s)**, approximately **30% cache / 70% Blob-direct by chunk count**, **not byte share**. It is **partial cold, not a fully empty-cache/100%-miss measurement**. The first row compares Racer's origin-fill observation with this explicitly selected DACS partial-cold baseline, not a controlled no-cache A/B test. Table throughput values are rounded to two decimal places; ratios use unrounded normalized rates, not the displayed rounded values. Dates and configurations differ.
 
 See [section 32](#32-racer-vs-dacs-three-cache-scenarios) for source records, metric definitions and comparison limits. The detailed historical results below are retained separately.
 
