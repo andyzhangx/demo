@@ -1,5 +1,23 @@
 # RunAI Streamer 性能分析：Qwen3-Coder-30B-A3B-Instruct Blob 直读
 
+## Summary
+
+**五次测试均为同一节点、同一组模型对象的原生 Azure Blob 读取；没有客户端 NVMe / peer 权重缓存参与的证据。主要对比指标是 CPU streaming 有效 throughput。** 测试创建时间均为 **2026-12-08 UTC**；所有文件总大小均为 **61,066,575,656 bytes**。
+
+| 测试 / Pod 创建时间 | 镜像与软件组合 | Throughput（GiB/s） | 折算逻辑速率（Gbps，非实测 RX） | 相对前一次吞吐 |
+|---|---|---:|---:|---:|
+| 第一次 · 06:55:44 | MCR 旧镜像：vLLM 0.32 / RunAI 0.16 | **0.775466** | 6.661 | — |
+| 第二次 · 07:24:37 | 同一旧镜像 | **1.461271** | 12.552 | 1.884× |
+| 第三次 · 08:08:30 | 同一旧镜像 | **1.392232** | 11.959 | 0.953× |
+| 第四次 · 08:41:31 | andyzhangx 新镜像：vLLM 0.34 / RunAI 0.17.1 | **4.094505** | 35.172 | 2.941× |
+| **第五次 · 09:13:58（最新）** | **同一新镜像、相同运行参数** | **4.130187** | 35.478 | 1.009× |
+
+- **新镜像两次：4.094505 / 4.130187 GiB/s，约 14 秒 streaming；旧镜像的第二、三次为 1.461271 / 1.392232 GiB/s。** 第三→第四次吞吐 **2.941×（+194.10%）**，但一次更换了整套镜像；第四→第五次参数完全相同，仅 **+0.87%**，不声称显著提升。
+- **参数变化边界：**第三→第四次只显式更换两个容器的 image，但实际 vLLM、RunAI、PyTorch/CUDA、LMCache 随镜像更新；第四→第五次完整规范化 Pod spec 和 effective engine config 均相同。详见 §9、§10。
+- **超过标称 20 Gbps 并不必然矛盾：**NC24ads_A100_v4 的分配网络带宽按 VM **出站**计量，Blob 下载主要是**入站**；Azure 文档说明入站不直接计量或限流。表中 Gbps 只是文件字节/loader 计时的折算，**不是网卡实测吞吐**。官方依据、换算和验证边界见文末 §11。
+- 五次观测不是受控 A/B；时间和集群负载等条件未固定。保留首次较慢结果，不以其作为唯一基线；不能由这些数据证明 RunAI 单个版本贡献，或 Blob 普遍快于缓存。
+
+
 > 观测日期：2026-12-08（全部时间为 UTC）。目标 Pod：`qwen3-coder-30b-a3b-instruct-raw-qxjm9-0`。
 > 本文记录五次同名 Pod 重建后的真实启动，只读采集，不是受控 A/B benchmark。对照报告：[Racer test results](racer-test-result.md)、[Racer / DACS / 原生 Blob 路径分析](racer-vs-dacs-for-kaito-model-download.md)。
 > 文中引用的 JSON / 日志文件属于私有调查证据包，并未随本文上传；关键日志、计数器和计算方法在正文中列出。
@@ -509,3 +527,90 @@ Fresh 采集前后全局 inventory 没有 Racer payload dataplane；相关 DS de
 **第五次复现了第四次的约 14 秒 streaming / 20 秒完整加载，运行参数没有变化。Throughput 小幅 +0.87% 不应称为显著优化；Ready 减少 80 秒主要来自容器镜像已缓存，不是模型权重缓存加速。** 与旧栈或 Racer/DACS 的跨场景比较仍是非受控观测；缺少加载期 CPU/网络/Blob profile，不能作单变量因果结论。
 
 只提交本文，保留前四次记录；不提交 kubeconfig、凭据或私有原始诊断。本次文档更新没有修改集群、重启、清缓存、触发新 benchmark 或重新下载模型。
+
+## 11. 为什么 4.130 GiB/s 能超过 NC24ads_A100_v4 标称 20 Gbps？
+
+### 11.1 官方规格与带宽方向
+
+Microsoft Learn 的 [NC_A100_v4 网络规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series#network)列出：
+
+| VM SKU | 最大 NIC 数 | Max Network Bandwidth（Mbps） |
+|---|---:|---:|
+| `Standard_NC24ads_A100_v4` | 2 | **20,000** |
+| `Standard_NC48ads_A100_v4` | 4 | 40,000 |
+| `Standard_NC96ads_A100_v4` | 8 | 80,000 |
+
+关键在于 Azure 的 [Virtual machine network throughput](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-machine-network-throughput) 说明：
+
+> The network bandwidth allocated to each virtual machine is measured on egress (outbound) traffic from the virtual machine.
+
+> Ingress isn't measured or limited directly. However, there are other factors, such as CPU and storage limits, which can impact a virtual machine's ability to process incoming data.
+
+也就是 **20 Gbps 对应 VM 分配带宽的出站计量/限额，不是同数值的下载入站硬上限**。此处“入站不直接计量”是该限额机制的文档描述，不代表无法用 NIC RX counters 测量流量。模型下载方向如下：
+
+```text
+VM → Blob：请求及 TCP ACK 等出站流量，计入 VM 出站分配带宽。
+Blob → VM：大部分模型权重 payload 为入站，不直接受同一 20 Gbps 出站限额约束。
+```
+
+入站不是无限带宽，也不是保证能达到 35 Gbps：物理网络、CPU、协议栈、连接数、Blob 服务端和应用处理能力都会影响结果。官方也说明分配带宽是每台 VM 的预期上限，实际性能不能保证。
+
+### 11.2 单位换算：确实超过 20 Gbps，而非单位误会
+
+```text
+20,000 Mbps = 20 Gbps = 2.5 GB/s ≈ 2.328306 GiB/s
+
+第四次：61,066,575,656 bytes / 13.89 s
+      = 4.094505 GiB/s ≈ 35.171534 Gbps
+
+第五次：61,066,575,656 bytes / 13.77 s
+      = 4.130187 GiB/s ≈ 35.478040 Gbps
+```
+
+`Gbps` 采用十进制 bits/s，`GiB/s` 采用 2^30 bytes/s，每 byte 是 8 bits。因此最新 loader 吞吐折算后确实高于 20 Gbps，不能仅用 GB/GiB 的区别解释。但由于下载是入站，这本身不构成违反该出站规格的证据。
+
+假设入站也有严格 20 Gbps 上限，且所有文件字节都必须在同一计时窗口内穿过该受限链路，则仅 payload 传输的理论最低时间为：
+
+```text
+61,066,575,656 × 8 / 20,000,000,000 = 24.426630 秒
+```
+
+**这个假设不能直接套用到本 VM 的 Blob 下载**：Azure 文档未将 20 Gbps 出站限额同样应用于入站。因此不能拿 24.43 秒否定 13.77 秒的 loader 观测，也不能凭此推断发生了 NVMe/peer 命中。
+
+### 11.3 不是多 NIC 叠加，也不是 Accelerated Networking 绕过限额
+
+同一网络吞吐文档明确：分配带宽针对 **整台 VM 汇总**，所有 NIC 的出站流量一起计算；增加 NIC 不会增加分配带宽。因此 **2 个 NIC 不等于 2 × 20 Gbps**。
+
+Accelerated Networking 可改善达到分配带宽时的效率和开销，但官方明确它**不改变分配给 VM 的带宽**。本次不能将约 35 Gbps 的逻辑下载速率解释成它“突破出站限流”。
+
+### 11.4 当前测到了什么、还没测到什么
+
+本报告的 throughput 定义一直是：
+
+```text
+16 个模型文件的 HEAD 总字节数 / RunAI 报告的 CPU streaming 耗时
+```
+
+它是 **loader 的逻辑有效吞吐**，包含该实现的读取、等待和处理开销。未在这些加载窗口同步采集 NIC RX 字节差分，也没有 Blob 服务端逐请求字节审计，所以必须区分：
+
+| 表述 | 是否得到本次证据支持 |
+|---|---|
+| 第五次 loader 有效吞吐是 4.130187 GiB/s，折算 35.478040 Gbps | **是**：精确文件大小与原始计时日志 |
+| 该值超过标称 20 Gbps，不必然与 Azure 网络规格冲突 | **是**：官方出站限额/入站说明 |
+| 当前模型读取路径是 native Azure Blob，而非客户端 NVMe/peer 权重缓存 | **高置信**：实际 loader/maps、无权重挂载或本地权重、缓存 inventory，详见 §10.3 |
+| VM 网卡在相同窗口内持续实收 35.478040 Gbps | **尚未测量，不能声称** |
+| 下载全程完全没有 Azure 服务内部缓存或网络重传 | **没有证据，不能声称** |
+| 单凭吞吐超过 20 Gbps，就证明命中了本机或 peer cache | **不成立** |
+
+因此这里给出的解释是“**为什么结果在规格上并非不可能**”，不是已用网络 counters 验证“真实线上速率就是这个数字”。
+
+### 11.5 如需实测网络吞吐，下一次应如何验证
+
+下面只是后续建议，**本次未触发新加载或网络 benchmark**：
+
+1. 在加载前建立基线，并在覆盖整个加载及前后余量的窗口内，采集 NIC/Pod RX bytes、TX bytes 和准确时间；同时记录 RunAI streaming 起止时刻，检查计时窗口与网络读取阶段是否一致。
+2. 选定明确的网络统计层：宿主机 NIC 可反映整机流量但混有其它负载；Pod netns 可更好归属应用，但要核对网络路径。**不要把物理网卡、VF、bridge 和 veth 上同一份数据重复累加。**
+3. 计算 `ΔRX_bytes × 8 / Δtime`，并扣除/解释其它工作负载、协议开销、重试、metadata 请求等影响；必要时结合 Blob 服务端请求日志核对。
+4. 在相同镜像、节点、模型对象与显式参数下重复观测，并同步采集 CPU/网络利用率。一次采样不能证明稳定可达带宽，也不能隔离某个组件的性能贡献。
+
+**结论：NC24ads_A100_v4 的 20 Gbps 不是可直接套用的 Blob 下载入站硬上限；最新 4.130187 GiB/s 的 loader 结果因此并非规格矛盾。真实 NIC 接收吞吐仍待同窗口测量，不能混同于本报告的逻辑吞吐。**
