@@ -1,46 +1,48 @@
 # RunAI Streamer 性能分析：Qwen3-Coder-30B-A3B-Instruct Blob 直读
 
 > 观测日期：2026-12-08（全部时间为 UTC）。目标 Pod：`qwen3-coder-30b-a3b-instruct-raw-qxjm9-0`。
-> 本文记录四次同名 Pod 重建后的真实启动，只读采集，不是受控 A/B benchmark。对照报告：[Racer test results](racer-test-result.md)、[Racer / DACS / 原生 Blob 路径分析](racer-vs-dacs-for-kaito-model-download.md)。
+> 本文记录五次同名 Pod 重建后的真实启动，只读采集，不是受控 A/B benchmark。对照报告：[Racer test results](racer-test-result.md)、[Racer / DACS / 原生 Blob 路径分析](racer-vs-dacs-for-kaito-model-download.md)。
 > 文中引用的 JSON / 日志文件属于私有调查证据包，并未随本文上传；关键日志、计数器和计算方法在正文中列出。
 
-## 最新结论与 Throughput 对比（第四次，08:55 UTC 采集）
+## 最新结论与 Throughput 对比（第五次，09:45 UTC 采集）
 
-**第四次是新 Pod、新镜像的一次加载：原生 RunAI Azure Blob 直读，throughput 为 4.094505 GiB/s（4192.773 MiB/s），streaming 13.89 s，完整模型加载 20.327758 s。不是本机 NVMe 或 peer 权重缓存。**
+**第五次是同一新镜像/同一参数下的新 Pod 加载：原生 RunAI Azure Blob 直读，throughput 为 4.130187 GiB/s，streaming 13.77 s，完整模型加载 20.344515 s。不是本机 NVMe 或 peer 权重缓存。**
 
-**具体变更：第三次 → 第四次，在归一化自动生成的 service-account volume 名称后，整个 Pod spec 只有主容器和 LMCache sidecar 的两个 `image` 字段变化。** 镜像从 `mcr.microsoft.com/aks/kaito/kaito-base:0.7.1` 换为 `andyzhangx/kaito-base:0.7.1`，实际栈从 vLLM 0.32 / RunAI 0.16 / PyTorch 2.13+cu129 / LMCache 0.5.6，变为 **0.34 / 0.17.1 / 2.14+cu130 / 0.5.9+kaito.1**。CLI、Pod env、GPU 数、配置文件、模型对象与节点均未改变；但镜像内部默认行为不保证相同。完整 digest、参数表和运行时差异见 §9.2–§9.4。
+**参数区别必须分两个阶段看：第三次 → 第四次是两个容器一起更换镜像/软件栈；第四次 → 第五次没有运行参数变化。** 后两次的完整 Pod spec（仅归一化自动 service-account 卷名）、完整 effective engine config、挂载配置、镜像 digest、运行库版本、模型对象与节点 UID/bootID 均相同。第五次没有切 graph、调整线程/并发、换模型或增加 GPU，详见 §10.2；此前升级的完整参数差异保留在 §9.2–§9.4。
 
 统一计算口径：`throughput = 61,066,575,656 bytes / 2^30 / CPU streaming seconds`。这是权重流入 CPU 阶段的逻辑有效吞吐，包含 loader 等待/处理开销，**不是 NIC、NVMe 或 Blob 服务端物理带宽，也不是推理 tokens/s**。
 
-| 场景 | Throughput（GiB/s） | 相对本轮吞吐（该行 / 第四次） |
+| 场景 | Throughput（GiB/s） | 相对本轮吞吐（该行 / 第五次） |
 |---|---:|---:|
-| **本轮原生 Blob：第四次（08:41 创建，新镜像 0.34/0.17.1 栈）** | 4.094505 | 1.000× |
-| 第三次原生 Blob（08:08 创建，旧镜像） | 1.392232 | 0.340× |
-| 第二次原生 Blob（07:24 创建，旧镜像） | 1.461271 | 0.357× |
-| 首次原生 Blob（06:55 创建，旧镜像） | 0.775466 | 0.189× |
-| Racer §34：origin-fill-dominant | 1.397363 | 0.341× |
-| Racer §31：本机 warm NVMe + memory | 3.028364 | 0.740× |
-| Racer §29：peer-dominant | 2.122907 | 0.518× |
-| DACS 历史本机 warm | 2.251492 | 0.550× |
-| DACS 历史跨节点 warm | 1.822258 | 0.445× |
+| **本轮原生 Blob：第五次（09:13 创建，同第四次新栈/参数）** | 4.130187 | 1.000× |
+| 第四次原生 Blob（08:41 创建，新镜像 0.34/0.17.1 栈） | 4.094505 | 0.991× |
+| 第三次原生 Blob（08:08 创建，旧镜像） | 1.392232 | 0.337× |
+| 第二次原生 Blob（07:24 创建，旧镜像） | 1.461271 | 0.354× |
+| 首次原生 Blob（06:55 创建，旧镜像） | 0.775466 | 0.188× |
+| Racer §34：origin-fill-dominant | 1.397363 | 0.338× |
+| Racer §31：本机 warm NVMe + memory | 3.028364 | 0.733× |
+| Racer §29：peer-dominant | 2.122907 | 0.514× |
+| DACS 历史本机 warm | 2.251492 | 0.545× |
+| DACS 历史跨节点 warm | 1.822258 | 0.441× |
 | DACS 历史 partial-cold（混合缓存/Blob） | 0.270925 | 0.066× |
-| 另存历史：较新栈原生 Blob（不同节点） | 4.033523 | 0.985× |
+| 另存历史：较新栈原生 Blob（不同节点） | 4.033523 | 0.977× |
 
 **最重要的吞吐结论（以下倍数方向为本轮 / 参考）：**
 
-- **同节点第三次 → 第四次：1.392232 → 4.094505 GiB/s，达到 2.941×，提高 194.10%。** Streaming 40.85 → 13.89 s，耗时下降 66.00%；full load 47.780554 → 20.327758 s，下降 57.46%。改变的是整个镜像组合，不是单独 RunAI 版本或某个 CLI 开关。
-- 相较旧镜像第二次 **1.461271 GiB/s**，本轮为 **2.802×**；相较首次 **0.775466 GiB/s**，为 **5.280×**。前三次旧镜像有明显波动，不选择首次较慢值作为唯一基线。
-- 相较报告 Racer origin-fill / 本机 warm / peer，本轮吞吐分别为 **2.930× / 1.352× / 1.929×**。这些是不同环境和路径的观测比值，不能据此断言 Blob 普遍快于缓存。
-- 与另一节点较新栈原生 Blob 的历史 **14.10 s / 4.033523 GiB/s** 相比，本次仅快 **0.21 s**，吞吐高 **1.51%**。约 14 秒的 native 路径量级得到又一次观测，但仍不是受控 A/B。
+- **第四次 → 第五次：4.094505 → 4.130187 GiB/s，吞吐高 0.87%，streaming 13.89 → 13.77 s，仅快 0.12 s。** Full load 20.327758 → 20.344515 s 反而多 0.016757 s，属于同一量级的重复观测，不声称统计显著提升或参数优化收益。
+- **两次同节点同新镜像约 14 秒的 native 路径得到复现。** 相较旧镜像第三次 1.392232 GiB/s，本轮为 **2.967×**；相较第二次和首次分别为 **2.826× / 5.326×**。旧栈存在明显波动，不选择首次较慢值作为唯一基线；不能将整套镜像升级的差异归因于单独 RunAI/CUDA/LMCache。
+- 相较报告 Racer origin-fill / 本机 warm / peer，本轮吞吐分别为 **2.956× / 1.364× / 1.946×**。这些是不同节点/provider/时间/缓存条件的观测比值，不证明 Blob 普遍快于缓存。
+- 与另一节点较新栈 native 历史 **14.10 s / 4.033523 GiB/s** 相比，本轮快 0.33 s，吞吐高 **2.40%**；该记录不是本轮新测，也不是 Racer 报告中的新增行。
+- 创建→Ready **313 → 233 s，减少 80 s**，其中创建→main 减少 **77 s**，主要是本轮镜像已在节点。**容器镜像缓存不是模型权重缓存**；main→Ready 只减少 3 s，不能将这 80 s 当作权重下载提速。
 - DACS partial-cold 是历史约 30% cache / 70% Blob-direct 的 **chunk 数**混合场景，不是纯无缓存基准。所有跨产品/版本比值只是观测比值，不是因果结论。
 
-本轮重新获取并校验 [`38d2893` 的 racer-test-result.md](https://github.com/andyzhangx/demo/blob/38d2893629cff7854deb81337b8be26203e0abae/llm/distributed-cache/racer-test-result.md)，报告 blob 仍为 `e9ae6ef771ac203546aed994c11ec910905d8c0d`。本轮软件版本接近报告最新 Racer 栈，但不是同一镜像/provider/节点与缓存实验条件，仍不能视作严格对照。
+本轮重新获取并校验 [`3bbaa6d` 的 racer-test-result.md](https://github.com/andyzhangx/demo/blob/3bbaa6d800d9e502191540dc1189b89e82590617/llm/distributed-cache/racer-test-result.md)，报告 blob 仍为 `e9ae6ef771ac203546aed994c11ec910905d8c0d`。本轮软件版本接近报告最新 Racer 栈，但不是同一镜像/provider/节点与缓存实验条件，仍不能视作严格对照。
 
-**来源证据：当前 native Azure loader / 库映射、无权重缓存挂载或本地权重、fresh inventory 无 live Racer dataplane；cache counter delta 不可用（null），不是 0。** 历史驱逐事件在本次 fresh events 中已消失，只引用清楚标记的历史快照，不把它当作本次实时读到的事件。第四次完整身份、参数和来源证据见 §9；§1–§8 保留前三次记录。
+**来源证据：当前 native Azure loader / 库映射、无权重缓存挂载或本地权重、fresh inventory 无 live Racer dataplane；cache counter delta 不可用（null），不是 0。** 历史驱逐事件不在本次 fresh events 中，只引用清楚标记的历史快照。第五次详细结果与无参数变化的证据见 §10；§1–§9 保留前四次记录。
 
 ## 历史首次观测说明（以下 §1–§6 仅对应 07:11 采集）
 
-> 为保留可追溯性，以下历史正文中的“本次”“当前”和零计数差分均仅指 **06:55:44 创建、UID `45d5d5b0-…` 的首次观测**，不是上方 13.89 s 的第四次加载。第二次 38.92 s 见 §7，第三次 40.85 s 见 §8，第四次最新结果及参数变化见 §9。
+> 为保留可追溯性，以下历史正文中的“本次”“当前”和零计数差分均仅指 **06:55:44 创建、UID `45d5d5b0-…` 的首次观测**，不是上方 13.77 s 的第五次加载。第二次 38.92 s 见 §7，第三次 40.85 s 见 §8，第四次 13.89 s 及升级参数变化见 §9，第五次最新结果见 §10。
 
 ### 历史结论
 
@@ -418,3 +420,92 @@ Fresh 全局 inventory 没有 live Racer dataplane，相关 DS desired/ready=0�
 **当前可支持的结论：在同一节点和相同模型/显式输入参数下，同时更换主容器与 sidecar 镜像后，观测到 throughput 1.392232 → 4.094505 GiB/s（2.941×）。这是整套镜像变化的关联证据，不是已隔离出的 RunAI-only、CUDA-only 或 LMCache-only 性能结论。** 仍需同时间条件下重复/交替运行，并固定其余组件做单变量实验，才能进一步归因；本次没有执行此类实验。
 
 本次文档更新没有修改集群、重启、清缓存、触发新 benchmark 或重新下载模型。
+
+## 10. 第五次加载：相同镜像和运行参数的复现（09:13 创建，09:45 采集）
+
+### 10.1 新加载身份、时序与吞吐
+
+新 Pod `default/qwen3-coder-30b-a3b-instruct-raw-qxjm9-0` UID **`0bce0d39-5998-44ae-8dc4-697ecae8be9a`**，不是第四次日志重读。两容器 ID 更新、restartCount=0、均 Ready；采集前后身份/spec/容器 ID 稳定。主要采集 **09:45:21–09:45:28 UTC**，补采完成 **09:46:15**。
+
+| 项目 | 第四次 | 第五次 | 差异 |
+|---|---|---|---|
+| Pod UID | `91065900-7987-43b0-aacf-848c0b4f9e71` | `0bce0d39-5998-44ae-8dc4-697ecae8be9a` | 新 Pod |
+| 创建 UTC | 08:41:31 | **09:13:58** | 新启动 |
+| main 启动 UTC | 08:42:59 | **09:14:09** | 新启动 |
+| Ready UTC | 08:46:44 | **09:17:51** | 两容器均健康 |
+| CPU streaming | 13.89 s | **13.77 s** | −0.12 s / −0.86% |
+| Throughput | 4.094505 GiB/s | **4.130187 GiB/s** | +0.87% |
+| Full model load | 20.327758 s | **20.344515 s** | +0.016757 s / +0.08% |
+| torch.compile | 34.57 s | **34.87 s** | +0.30 s |
+| Engine init（含 compile） | 86.77 s | **86.67 s** | −0.10 s |
+| 创建→main | 88 s | **11 s** | −77 s |
+| main→Ready | 225 s | **222 s** | −3 s |
+| 创建→Ready | 313 s | **233 s** | −80 s |
+
+```text
+2026-12-08T09:15:09.236797068Z [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 13.77s, 4.1 GiB/s
+2026-12-08T09:15:10.928888804Z Model loading took 56.93 GiB memory and 20.344515 seconds
+2026-12-08T09:15:46.928206395Z [backbone] torch.compile took 34.87 s in total
+2026-12-08T09:16:37.638046362Z init engine (profile, create kv cache, warmup model) took 86.67 s (compilation: 34.87 s)
+```
+
+精确吞吐：`61,066,575,656 / 2^30 / 13.77 = 4.130187 GiB/s`。Full-load 包含 streaming，engine init 包含 compile，不重复相加。模型内存用量 56.93 GiB 不是文件总大小。
+
+两个镜像事件均为 **already present on machine**，本轮没有新下载计时，不能编造镜像 pull 秒数。第四次曾下载 74.995 s，本轮省掉的主要是容器启动前等待，不是权重 NVMe 命中。既有 startup 自动 benchmark 请求窗口约 **65.6 s**，benchmark_done **70.9 s**、含 drain phase **71.0 s**；调查未触发 benchmark/推理/重载。
+
+### 10.2 运行参数区别：第四次→第五次没有变化
+
+为避免把“新 Pod”误写成“参数优化”，对照了完整证据，而非只看镜像 tag：
+
+1. 仅归一化自动生成的 `kube-api-access-*` 卷名，**完整 Pod spec 完全相同，diff 为空**。没有忽略命令、env、资源、probes、挂载等字段。
+2. 提取启动日志 `Initializing a V1 LLM engine ... with config:` 的完整配置部分，去掉日志时间/PID前缀后，**effective engine config 完全相同，diff 为空**。
+3. 镜像 digest、运行包版本、容器内挂载配置、共同采样的 PID1 env、节点 UID/bootID 和 16 个模型对象元数据也一致。
+
+| 运行参数 / 条件 | 第四次 | 第五次 | 结论 |
+|---|---|---|---|
+| 主容器、LMCache sidecar image | `andyzhangx/kaito-base:0.7.1` | 相同 | 未更换 |
+| 两容器 digest | `sha256:f4888f818f5c0a17a178e397bb8d715894914731e9c7ad7747483e5acbecb8a6` | 相同 | 不只比较 tag |
+| vLLM / RunAI core+Azure | `0.34.0` / `0.17.1` | 相同 | 未升级 |
+| PyTorch / CUDA / LMCache | `2.14.0+cu130` / `0.5.9+kaito.1` | 相同 | 未升级 |
+| LMCache server | gRPC、sidecar 模式 | 相同 | 不是权重缓存 |
+| 节点 / GPU | `aks-ws74ac8a072-23569052-vmss000000` / A100 80GB | 同节点 UID/bootID | 无节点切换 |
+| GPU request / limit | `1 / 1` | 相同 | 无扩容 |
+| CPU / memory request、limit | 未设置 | 相同 | 未改资源限制 |
+| Model URI、load-format | 同一 `az://.../Qwen/Qwen3-Coder-30B-A3B-Instruct`、`runai_streamer` | 相同 | 都是 native Blob 路径 |
+| dtype / tensor-parallel-size | `bfloat16 / 1` | 相同 | 未改精度/TP |
+| gpu-memory-utilization | `0.92` | 相同 | 未调整 |
+| max-model-len | CLI `auto`，挂载配置/effective `4096` | 相同 | 不把 CLI 与最终值混用 |
+| config_format / tokenizer_mode | `auto / auto` | 相同 | 未调整 |
+| reasoning-parser / tool-call-parser | `qwen3 / qwen3_xml` | 相同 | 未调整 |
+| fuse_allreduce_rms | `False` | 相同 | 未调整 |
+| compilation mode / backend | `VLLM_COMPILE / inductor` | 相同 | 未调整 |
+| CUDA Graph mode | **`FULL_AND_PIECEWISE`** | **相同** | **未切 `FULL_DECODE_ONLY`** |
+| graph capture sizes / warmups / compile ranges | 完整 effective 配置中的列表和值 | 逐字相同 | 无图参数变化 |
+| `VLLM_WSL2_ENABLE_PIN_MEMORY` | `1` | `1` | 未调整 |
+| `VLLM_USE_DEEP_GEMM` | `0` | `0` | 未调整 |
+| `VLLM_USE_FLASHINFER_SAMPLER` | `0` | `0` | 未调整 |
+| OMP/MKL/OpenBLAS/Torch thread overrides | 所采样覆盖项未设置 | 相同 | 不是证明实际线程数相同的性能 profile |
+| RunAI concurrency/chunk/memory overrides | 无显式覆盖 | 相同 | 不声称使用 Racer concurrency=16 |
+| Model objects | 16 个，共 61,066,575,656 bytes | 名称/大小/ETag/修改时间一致 | 仅 HEAD，不下载 payload |
+
+更完整的 CLI、env 和容器参数见 §9.3，它们同样适用于第五次。实际进程环境可能不显示启动后 setenv 或受进程标题修改影响；本次使用 Podspec、PID1、engine config、maps 交叉核对。第四次 selected-env JSON 未覆盖上述三个 `VLLM_*` 项，不能把缺键当成旧值 unset；第四次 Podspec 已明确为相同值。
+
+**与前三次的区别仍然是 §9 描述的整套镜像升级，而不是第五次新增了参数变化。** 第三→第四次仅两个 Pod image 字段改变、同时带来 vLLM/RunAI/Torch/CUDA/LMCache 更新；第四→第五次连这两个字段也没有变化。两次新镜像约 14 秒的观测不等于已隔离出某一个包的性能贡献。
+
+### 10.3 来源：原生 Blob，仍无客户端权重缓存证据
+
+实际 EngineCore PID **203** 映射 native `libstreamer.so` 和 `libstreamerazure.so`，无 Racer/DACS provider/相关配置。本地 model_streamer 目录仅有 config/index/tokenizer 等，无 `.safetensors` 权重；无权重 PVC/hostPath/NVMe 挂载。URI 中的 `pvc-...` 是 Blob container 名，不代表 PVC 数据来源。LMCache sidecar 是 KV cache，不是模型文件缓存。
+
+Fresh 采集前后全局 inventory 没有 Racer payload dataplane；相关 DS desired/ready=0/0。物理 `Microsoft NVMe Direct Disk` 存在，但并非模型读取命中证据。`cache-diagnostics.json.targets={}` 是没有可查目标，**不是读到了零指标**。
+
+旧 DP 07:22:31 驱逐、旧节点 07:23:59 移除的记录来自明确标记的 `historical-0823-cluster-events.json`，本轮 fresh events 没有这些旧事件。没有同一 DP 进程且覆盖本轮加载的前后 metrics，因此 **counter deltas=null，不是0**，不能使用首次零差分或累计命中去分摊第五次来源量。
+
+这些证据共同支持 **native RunAI Azure Blob 直读，不是本机 NVMe 或 peer 权重缓存**。post-load inventory 不是整个加载窗口的连续历史，无 packet trace/服务端逐字节审计，不声称精确物理来源百分比或 Azure 内部缓存状态。
+
+### 10.4 验证与结论边界
+
+私有证据包为 `qwen3-raw-load-analysis-20261208-0942`，含 `configuration-comparison.json`、两个空 diff、Pod/runtime/HEAD/log/inventory/事件、`summary.json`、`validation.json` 及非凭据文件 SHA256。报告更新时独立复核了新 UID、相同规范化 spec/engine config、镜像/版本/模型元数据、原始计时、吞吐计算、native 映射和镜像已存在事件。
+
+**第五次复现了第四次的约 14 秒 streaming / 20 秒完整加载，运行参数没有变化。Throughput 小幅 +0.87% 不应称为显著优化；Ready 减少 80 秒主要来自容器镜像已缓存，不是模型权重缓存加速。** 与旧栈或 Racer/DACS 的跨场景比较仍是非受控观测；缺少加载期 CPU/网络/Blob profile，不能作单变量因果结论。
+
+只提交本文，保留前四次记录；不提交 kubeconfig、凭据或私有原始诊断。本次文档更新没有修改集群、重启、清缓存、触发新 benchmark 或重新下载模型。
