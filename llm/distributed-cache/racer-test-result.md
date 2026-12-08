@@ -4,17 +4,17 @@
 
 ### Racer vs DACS: three cache scenarios
 
-**Racer test runtime:** all three selected Racer observations below use **vLLM 0.34.0, CUDA 13.0 (PyTorch `2.14.0+cu130`) and RunAI 0.17.1**, but are separate startups, not a controlled three-scenario experiment. The origin-fill row now uses the **December 7, 09:27 startup / 41.68-second stream**. It replaces the December 2 **0.48 GiB/s** result in this current summary; the older result remains in the historical table and section 32.
+**Racer test runtime:** all three selected Racer observations below use **vLLM 0.34.0, CUDA 13.0 (PyTorch `2.14.0+cu130`) and RunAI 0.17.1**, but are separate startups, not a controlled three-scenario experiment. The origin-fill row now uses the **December 8, 02:26 startup / 40.70-second stream**. Earlier origin-fill results (**December 7: 41.68 s; December 2: 0.48 GiB/s**) remain in the historical table and sections 33/32 respectively.
 
 | Scenario | Racer throughput | DACS throughput | Racer / DACS throughput |
 |---|---:|---:|---:|
-| **1. Origin-fill-dominant / first-start scenario — DACS partial-cold baseline, not zero-cache** | **1.36 GiB/s** | **0.27 GiB/s** | **5.036×** |
+| **1. Origin-fill-dominant / first-start scenario — DACS partial-cold baseline, not zero-cache** | **1.40 GiB/s** | **0.27 GiB/s** | **5.158×** |
 | **2. Same-node warm cache / inference restart scenario** | **3.03 GiB/s** | **2.25 GiB/s** | **1.345×** |
 | **3. Cross-node warm cache / another inference pod on another node** | **2.12 GiB/s** | **1.82 GiB/s** | **1.165×** |
 
 **Origin-fill baseline caveat:** the selected DACS observation is **July 31, 2026, 15:26 UTC**, **same-node**, with the **cache filling during the load**: **209.92 s**, **277.4 MiB/s (~0.271 GiB/s)**, approximately **30% cache / 70% Blob-direct by chunk count**, **not byte share**. It is **partial cold, not a fully empty-cache/100%-miss measurement**. The first row compares Racer's origin-fill observation with this explicitly selected DACS partial-cold baseline, not a controlled no-cache A/B test. Table throughput values are rounded to two decimal places; ratios use unrounded normalized rates, not the displayed rounded values. Dates and configurations differ.
 
-See [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07) for the latest origin-fill result, partial-persistence caveat and updated comparison; [section 32](#32-racer-vs-dacs-three-cache-scenarios) preserves the previous historical comparison and DACS source records. **The 5.036× ratio is an uncontrolled comparison with the selected DACS partial-cold observation, not a matched cold-cache product benchmark.** The detailed historical results below are retained separately.
+See [section 34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming) for the latest origin-fill result, partial-persistence caveat and updated comparison; [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07) retains the preceding origin-fill result and [section 32](#32-racer-vs-dacs-three-cache-scenarios) preserves earlier comparisons and DACS source records. **The 5.158× ratio is an uncontrolled comparison with the selected DACS partial-cold observation, not a matched cold-cache product benchmark.** The detailed historical results below are retained separately.
 
 ### Detailed historical results
 
@@ -22,7 +22,8 @@ See [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-0
 
 | Test | Cache locality | Streaming time | Throughput | vs. same-node reference |
 |---|---|---:|---:|---:|
-| **Racer model0 — latest origin-fill-dominant, Dec 7, 2026, 09:27 startup ([§33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07)); vLLM 0.34.0 / RunAI 0.17.1 / OMP unset / provider concurrency 16** | Blob origin fill + small local disk/memory reuse; raw NVMe partially persisted | **41.68 s** | **1.364508 GiB/s** | **0.47×** |
+| **Racer model0 — latest origin-fill-dominant, Dec 8, 2026, 02:26 startup ([§34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming)); vLLM 0.34.0 / RunAI 0.17.1 / OMP unset / provider concurrency 16** | Blob origin fill + small local reuse; raw NVMe partially persisted | **40.70 s** | **1.397363 GiB/s** | **0.48×** |
+| **Racer model0 — preceding origin-fill-dominant, Dec 7, 2026, 09:27 startup ([§33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07)); vLLM 0.34.0 / RunAI 0.17.1 / OMP unset / provider concurrency 16** | Blob origin fill + small local disk/memory reuse; raw NVMe partially persisted | **41.68 s** | **1.364508 GiB/s** | **0.47×** |
 | **Racer model0 — latest same-node warm, Dec 7, 2026, 02:08 load (02:07 startup; latest historical recheck at 08:25 UTC, not a new test; [§31](#31-model0-0208-load-historical-recheck-at-0344-2026-12-07)); vLLM 0.34.0; RunAI core/Azure 0.17.1; `OMP_NUM_THREADS` unset; `SPT_NOENV=1`; provider `KAITO_RACER_MAX_CONCURRENCY=16`; 1× A100 80GB; no main CPU/memory limits** | Local warm raw NVMe + memory | **18.78 s** | **3.028364 GiB/s** | **1.04×** |
 | Racer — first, Nov 30 | Same-node | 50.06 s | **1.136 GiB/s** | 0.39× |
 | Racer — second, Nov 30 | Same-node | 49.05 s | **1.159 GiB/s** | 0.40× |
@@ -43,7 +44,9 @@ See [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-0
 | DACS — historical warm cache | Host-local | 25.26 s | **2.251 GiB/s** | 0.78× |
 | DACS — historical warm cache | Cross-node | 31.21 s | **1.822 GiB/s** | 0.63× |
 
-**Latest origin-fill result (December 7, 09:27 startup; read-only capture 09:47–09:48 UTC):** a new Pod on a new node streamed in **41.68 s / 1.364508 GiB/s**, with full model loading **48.225934 s**. New-dataplane lifetime counters support predominantly **Blob origin fill**, not the earlier local-warm load: origin **3,676**, disk **117**, memory **75**, peer **0**. Published/resident payload was **50.5133 GiB (~88.82% of model bytes)**, with **434 memory-pressure dirty discards**; complete persistence and a fully warm next restart are not established. This is **2.865×** the historical December 2 origin-fill throughput, not proof of a CUDA-only gain. See [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07).
+**Latest origin-fill result (December 8, 02:26 startup; read-only capture 02:48–02:49 UTC):** CPU streaming **40.70 s / 1.397363 GiB/s**, full model loading **47.805247 s**. Evidence strongly supports **Blob origin-fill dominant**, not a fully warm NVMe or peer load: dataplane-lifetime origin **3,672**, disk **114**, memory **77**, peer **0**; recorded owned disk reads total only **1.78125 GiB**. Raw NVMe is verified in use, with resident/publication payload **51.2190 GiB (~90.06% of model bytes)** and **389 memory-pressure dirty discards**. These are lifetime/post-load observations, not exact per-load source fractions or proof of complete per-object persistence. Runtime/images/provider match the preceding observations; this is not a new base-only image deployment. See [section 34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming).
+
+**Preceding origin-fill result (December 7, 09:27 startup; read-only capture 09:47–09:48 UTC):** a new Pod on a new node streamed in **41.68 s / 1.364508 GiB/s**, with full model loading **48.225934 s**. New-dataplane lifetime counters support predominantly **Blob origin fill**, not the earlier local-warm load: origin **3,676**, disk **117**, memory **75**, peer **0**. Published/resident payload was **50.5133 GiB (~88.82% of model bytes)**, with **434 memory-pressure dirty discards**; complete persistence and a fully warm next restart are not established. This is **2.865×** the historical December 2 origin-fill throughput, not proof of a CUDA-only gain. See [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07).
 
 **Latest same-node warm result (December 7, 2026, 02:08 load; latest historical recheck at 08:25 UTC): vLLM 0.34.0 / RunAI core+Azure 0.17.1 / OMP unset / provider concurrency 16 / `SPT_NOENV=1`**, with **1× A100 80GB PCIe** and no explicit main-container CPU/memory requests or limits. Streaming took **18.78 s / 3.028364 GiB/s**; full vLLM model loading took **25.076916 s**, engine initialization **81.85 s** (including **32.84 s** compilation), main-start-to-Ready **220 s**, and creation-to-Ready **232 s**. This is **one 02:07 startup, not new tests at 02:12, 02:55, 03:44 or 08:25**. All normalized Pod settings, actual imageIDs and provider hash match section 30's **18.69 s** model0 run: **0.09 s / 0.482% longer**, not evidence of a meaningful regression. Source evidence supports **local warm raw NVMe plus memory**, not section 29's peer-dominant model2 path or a new recorded Blob origin fill; broad-window counters do not prove exact per-load byte attribution. The actual runtime remains **LMCache 0.5.9+kaito.1**, not the separately prepared kaito.2/OTel changes. See [section 31](#31-model0-0208-load-historical-recheck-at-0344-2026-12-07).
 
@@ -2663,7 +2666,7 @@ Private evidence validation records **169 checks PASS**. Publication preparation
 
 ## 32. Racer vs DACS: three cache scenarios
 
-**Historical comparison snapshot, before the December 7 09:27 startup:** this section retains the older **0.476 GiB/s / 1.758×** origin-fill comparison. Its selection statements below are scoped to that snapshot; the current Summary and [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07) supersede only the origin-fill selection. Warm-cache selections are unchanged.
+**Historical comparison snapshot, before the December 7 09:27 startup:** this section retains the older **0.476 GiB/s / 1.758×** origin-fill comparison. Its selection statements below are scoped to that snapshot; the current Summary and [section 34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming) supersede only the origin-fill selection. Warm-cache selections are unchanged.
 
 This section directly compares the three requested inference-startup scenarios using the **latest available Racer observation for each cache path**, rather than applying the latest local-warm result to every scenario. DACS uses the explicitly selected **July 31, 2026, 15:26 UTC partial-cold** observation for the origin-fill comparison and the documented **September 12** host-local/cross-node warm observations. The first row is a mixed-cache historical baseline, **not a zero-cache measurement**. **No new benchmark, cache reset, pod restart or scale-out was performed to create this comparison.**
 
@@ -2676,7 +2679,7 @@ This section directly compares the three requested inference-startup scenarios u
 
 ### 32.2 Direct throughput comparison
 
-The compact comparison table **at the beginning of [Summary](#summary)** now incorporates section 33's newer origin-fill observation. The ratios below preserve this section's earlier historical selection, not the updated summary's origin-fill ratio.
+The compact comparison table **at the beginning of [Summary](#summary)** now incorporates section 34's newer origin-fill observation. The ratios below preserve this section's earlier historical selection, not the updated summary's origin-fill ratio.
 
 For the selected observations, Racer/DACS throughput is **1.758× for the origin-fill versus DACS partial-cold row**, **1.345× for same-node warm cache**, and **1.165× for cross-node warm cache**. These are **historical observed comparisons, not a controlled product benchmark**. The origin row deliberately retains the selected mixed-cache DACS baseline and must not be described as a matched zero-cache test.
 
@@ -2709,6 +2712,8 @@ The selected observations span **July/September versus December**, with differen
 
 
 ## 33. Model0 new-node origin fill: 41.68-second streaming (2026-12-07)
+
+**Historical snapshot:** the measurements and 5.036× comparison below describe the December 7 observation. Section 34 now supplies the current Summary origin-fill selection; the original evidence and comparison are preserved here.
 
 ### 33.1 Scope and identity
 
@@ -2833,3 +2838,137 @@ DACS stream time / current Racer stream time = 209.92 / 41.68 = 5.036468×
 This updates the Summary origin-fill row to **Racer 1.36 GiB/s versus DACS 0.27 GiB/s, 5.036×**. Same-node and cross-node warm selections remain unchanged. The two systems were observed on different dates, versions and cache/persistence conditions; **this is not a matched zero-cache benchmark, not an intrinsic product-level advantage, and not a comparison of complete cache-fill bandwidth**. Section 32 retains the previous **1.758×** historical comparison for traceability.
 
 Evidence was retained locally as `racer-model0-analysis-20261207-0946` (analysis summary, exact logs, Pod/runtime snapshots, hardware and dataplane counters, evidence hashes). Only this report is published: no kubeconfig, credential, private endpoint or raw diagnostic bundle is included. No new performance test was run to write this section.
+
+
+## 34. December 8 model0 startup: 40.70-second origin-fill-dominant streaming
+
+### 34.1 Scope, identity and result
+
+A fresh read-only inspection at **2026-12-08 02:48:29–02:49:34 UTC** examined the current `default/racer-model-0`, not a recheck of the December 7 startup. The same **16 safetensors objects / 61,066,575,656 bytes** were verified using Blob **HEAD metadata only**; object sizes and ETags match the prior captures. No model-payload download, restart, cache flush, inference request, new benchmark or cluster mutation was initiated by the inspection or publication.
+
+| Item | Observation |
+|---|---|
+| Model | Qwen/Qwen3-Coder-30B-A3B-Instruct |
+| Workload Pod UID | `2f8527ba-5198-468c-aa86-173d8b673cbc` |
+| Node | `aks-wscc96b27fa-65999116-vmss000000` |
+| GPU | NVIDIA A100 80GB PCIe, driver `580.159.04` |
+| Local dataplane UID | `c250e461-40f2-4a14-b27b-9a05251e1698` |
+| Dataplane creation | **01:45:20 UTC**, before the workload |
+| Main/init-sidecar readiness | All Ready, zero restarts; identities stable across inspection |
+
+Exact model-container log evidence:
+
+```text
+2026-12-08T02:30:19.060993317Z INFO 12-08 02:30:19 safetensors_streamer.py:384] [RunAI Streamer] Rank 0: CPU ring 18 x 2.1 GiB = 37.3 GiB for 56.9 GiB in 16 file(s)
+2026-12-08T02:30:59.096782739Z INFO 12-08 02:30:59 safetensors_streamer.py:236] [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 40.7s, 1.4 GiB/s
+2026-12-08T02:31:00.874701774Z (EngineCore pid=209) INFO 12-08 02:31:00 [model_runner.py:441] Model loading took 56.93 GiB memory and 47.805247 seconds
+2026-12-08T02:31:35.547516239Z (EngineCore pid=209) INFO 12-08 02:31:35 [monitor.py:62] [backbone] torch.compile took 33.58 s in total
+2026-12-08T02:32:24.529627068Z (EngineCore pid=209) INFO 12-08 02:32:24 [core.py:451] init engine (profile, create kv cache, warmup model) took 83.62 s (compilation: 33.58 s)
+```
+
+```text
+Effective CPU-stream throughput
+  = 61,066,575,656 / 2^30 / 40.70
+  = 1.397363156 GiB/s
+```
+
+The log's 56.9 GiB and 1.4 GiB/s are rounded. This calculation is **logical complete-file throughput**, not physical Blob/NVMe bandwidth, GPU generation throughput or whole-startup throughput. The reported 56.93 GiB model memory consumption is not the file-byte denominator.
+
+### 34.2 Startup timing: model loading is not the whole readiness delay
+
+| Phase / milestone | UTC timestamp or duration |
+|---|---|
+| Pod created | **02:26:25** |
+| Main container started | **02:29:32** |
+| CPU streaming | **40.70 s** |
+| Full model loading | **47.805247 s** |
+| Engine initialization | **83.62 s**, including **33.58 s** compilation |
+| Pod Ready | **02:33:38** |
+| Creation → main start | **187 s** |
+| Main start → Ready | **246 s** |
+| Creation → Ready | **433 s** |
+
+Events show a **169.122-second** base-image pull and **5.082-second** main-image pull. Those occur before main-container startup, not inside the CPU-streaming timer. Ready also includes the workload's existing automatic startup-probe work/benchmark; no benchmark was triggered for this inspection. CPU streaming is part of full model loading, and compilation is part of engine initialization: do not sum the overlapping timers as independent phases.
+
+### 34.3 Runtime unchanged; this is not the new base-only build
+
+| Component / setting | Current observation |
+|---|---|
+| vLLM / PyTorch | **0.34.0 / 2.14.0+cu130** |
+| RunAI core / Azure extension | **0.17.1 / 0.17.1** |
+| LMCache | **0.5.9+kaito.1** |
+| Actual provider-mapped EngineCore | PID **209** |
+| OMP / MKL / OpenBLAS / Torch thread overrides | All unset |
+| `SPT_NOENV` / provider concurrency | **1 / 16** |
+| Main runtime tag | `andyzhangx/kaito-vllm-racer:0.13.0-racer` |
+| Main immutable image digest | `sha256:e5e041b77c8cf4712df05c9765a7b3392df7dbb13263a9a77b7a4ac1b4608365` |
+| Provider SHA256 | `60c08df4a3101d0eda5e9066467ee62ad7a5caad23e7a1ef4407f811c9a8616d` |
+
+Main and init-sidecar image identities, provider and package versions match the preceding December 7 captures. The base-only source change has **not** established a new runtime in this Pod: it still runs the existing derived Racer runtime image. Unset thread environment variables do not establish actual in-process thread counts.
+
+Thus, comparisons below are not evidence of a new vLLM/CUDA/RunAI upgrade benefit or regression.
+
+### 34.4 Source attribution: Blob origin fill dominates, not peer or full warm NVMe
+
+The local dataplane's counters were stable between **02:48:33 and 02:49:34 UTC**, after model loading:
+
+| Dataplane lifetime metric | Value |
+|---|---:|
+| Origin fills | **3,672** |
+| Local disk hits | **114** |
+| Memory hits | **77** |
+| Peer hits | **0** |
+| Owned disk-read payload | **1,912,602,624 bytes = 1.78125 GiB** |
+| Resident payload | **54,996,006,248 bytes** |
+| Owned publication payload | **54,996,006,248 bytes** |
+| Resident/publication size in GiB | **51.219022 GiB** |
+| Relative to full model bytes | **90.0591%** |
+| Dirty discards due to memory pressure | **389** |
+
+Request, diagnostic I/O and failed-write error counters were zero. Origin events dominate the recorded activity, while cumulative owned disk-read payload is far below the model size. Together with the loading duration, this strongly supports **Blob origin-fill dominant with small local reuse**, not a complete pre-existing local warm-cache read. No peer hit was recorded; no active Racer RDMA rail was reported.
+
+Raw NVMe is nonetheless genuinely in use:
+
+- Hardware claims identify **259:1**, a **Microsoft NVMe Direct Disk**.
+- The dataplane startup log explicitly identifies **raw-device storage**.
+- The dataplane process holds **17 file descriptors to `/host/dev/nvme0n1`**.
+
+The supported interpretation is **origin fetch while serving the model and persisting cache, plus some local reads**. Finding an NVMe device and open FDs alone would not establish that it supplied most of this startup's model bytes.
+
+**Attribution limits:** the dataplane started at **01:45:20**, before this workload, and no immediately pre-load counter snapshot is available. These are process-lifetime counts, not exact per-load deltas or byte shares. Post-load stability is not proof of zero Blob traffic during loading. Do not compare counter values by subtraction across the different December 7 and December 8 dataplane processes.
+
+### 34.5 Partial persistence and next-start expectations
+
+Resident and publication payload amount to about **90.06% of the unique model-file size**, with **389 memory-pressure dirty discards**. This records memory-pressure eviction/discard of pending dirty cache data, not evidence of a disk write failure or a GPU OOM.
+
+The full model was **not verified as durably cached**. Aggregate resident bytes are not a per-object completeness check, and counter timing does not precisely establish which persistence work overlapped streaming. A subsequent restart may still need origin fetches; an approximately 19-second fully warm result cannot be promised.
+
+The next diagnostic question is why memory-pressure dirty discards occur and how to retain the complete working set—not whether the unchanged vLLM/CUDA version suddenly became slower. Any memory/concurrency tuning should be separately authorized and tested; no tuning was performed here.
+
+### 34.6 Comparison with the report and other saved observations
+
+| Observation | Source scenario | CPU stream | Effective throughput |
+|---|---|---:|---:|
+| **Current: Dec 8, 02:26 startup** | **Blob origin-fill dominant** | **40.70 s** | **1.397363 GiB/s** |
+| Section 33: Dec 7, 09:27 startup | Blob origin-fill dominant | 41.68 s | 1.364508 GiB/s |
+| Section 31: Dec 7, 02:08 load | Local warm NVMe + memory | 18.78 s | 3.028364 GiB/s |
+| Section 29: Dec 6 peer-dominant load | Mostly peer | 26.79 s | 2.122907 GiB/s |
+| Section 18.5: Dec 2 origin fill | Historical, older runtime | 119.43 s | 0.476201 GiB/s |
+
+The current origin-fill throughput is **2.408% higher** than section 33's result (`41.68 / 40.70`), which is a similar performance level, not a controlled statistically significant gain. It is not comparable as a same-source regression against a fully warm result.
+
+Two intervening December 7 inspections were saved locally but not previously added as full report sections: the **13:00 warm-consistent startup** streamed in **18.66 s / 3.047839 GiB/s**, while the **13:44 origin-fill-dominant startup** streamed in **40.14 s / 1.416858 GiB/s**. Current streaming takes **2.181×** the former's time and **1.40%** more than the latter. These are different Pod/cache instances; the source/cache distinction matters more than the small difference among origin-fill measurements.
+
+Keeping section 32's user-selected DACS **209.92-second partial-cold** baseline, the current ratio is:
+
+```text
+209.92 / 40.70 = 5.157740×
+```
+
+This updates the Summary origin-fill row to **Racer 1.40 GiB/s versus DACS 0.27 GiB/s, 5.158×**. Same-node and cross-node warm selections are unchanged. The DACS observation was approximately 30% cache / 70% Blob-direct **by chunk count**, not byte share, and differs in date/runtime/cache/persistence conditions. **This is an observational comparison, not a matched zero-cache product benchmark or complete durable cache-fill bandwidth comparison.**
+
+### 34.7 Evidence and publication boundary
+
+Private evidence is retained as `racer-model0-analysis-20261208-0247`: initial/final Pod and dataplane identities, logs, runtime inspection, Blob HEAD metadata, diagnostics, hardware/FD records, summary, validation and hashes. The two additional saved observations above are under `racer-model0-analysis-20261207-1309` and `racer-model0-analysis-20261207-1406`.
+
+Identity/container/restart continuity, model sizes/ETags, runtime/image/provider consistency, raw-NVMe evidence, counter-window stability and throughput arithmetic were cross-checked. Only this report is published; kubeconfig, credentials, private endpoints and raw diagnostic bundles are not uploaded. No new performance test or cluster change was performed to publish these results.
