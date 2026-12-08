@@ -11,6 +11,8 @@
 
 ---
 
+> **2026-12-08 性能补充：** 上述是缓存方案的适配性判断，不是“加缓存必然比直读快”的结论。当前 Azure Blob POC 同节点顺序对照中，原生直读为 **14.10 s / 4.034 GiB/s**，Racer 回源为 **40.70 s / 1.397 GiB/s**。已经使用 Blob 的场景必须纳入“不加缓存”基线；详见下文 §2.2。此次没有新增 DACS 对照测试。
+
 ## 背景
 
 这两个项目都在解决“多个节点/Pod 重复拉取大对象”带来的问题，但设计中心并不一样：
@@ -225,6 +227,102 @@ spec:
 - **Racer 的只读挂载不等于只读协议。** `readOnly: true` 限制目录文件系统修改；Linux 上在权限允许时，仍能连接 socket 并双向发送/接收。主容器不需要因此获得整棵 `/run/racer` 或宿主机块设备访问权。
 - **不能仅数通信层就断言性能高低。** 当前 Racer adapter 增加了 HTTP sidecar 这一层；DACS native client 的图示路径没有这层 adapter sidecar。但实际还取决于数据拷贝、请求粒度、并发、线程行为、缓存命中与回源策略。UDS 不自动等于全链路零拷贝，网络 RPC 也不自动代表更慢。
 - **已有吞吐测试不是通信协议的单变量 A/B。** [测试报告](./racer-test-result.md) 中存在运行时、节点、热/冷缓存和持久化状态差异，不能把吞吐比率全部归因于 HTTP/UDS 或 RPC 的选择，也不能把 CPU streaming 吞吐当作物理链路带宽。
+
+---
+
+### 2.2 为什么这次原生 Blob 直读比 Racer 回源快 2.89 倍（2026-12-08 补充）
+
+**结论：当前 POC 的原生 Blob 读路径已经能提供约 4 GiB/s 的有效 streaming 吞吐；开启 Racer 后，读取路径同时承担回源、缓存构建及本地转发，因此增加缓存不一定加速单次模型启动。** 此次证据把主要差异定位在 streaming 阶段，但尚不能把时间差精确分摊给加密、NVMe 持久化、HTTP/UDS 转发或并发限制。
+
+本节是 **Racer 开启/关闭的同节点顺序对照**，不是 Racer 与 DACS 的新测试，也不是宣布 Blob 普遍快于本地 NVMe。未重新执行 DACS benchmark。
+
+#### 实测对比与可比性
+
+对比 2026-12-08 UTC 两次 `racer-model-0` 启动：02:26:25 创建的 Pod 开启 Racer，03:09:45 创建的 Pod 关闭 Racer。采集时间分别为约 02:48–02:49 和 03:37–03:39；创建、采集和实际 streaming 不是同一个时间点。
+
+| 指标 | Racer 开启：Blob 回源为主 | Racer 关闭：RunAI 原生 Blob 直读 |
+|---|---:|---:|
+| 模型对象 | 16 个，61,066,575,656 bytes（56.872680 GiB） | 相同大小及 ETag |
+| CPU streaming 时间 | 40.70 s | **14.10 s** |
+| 有效 streaming 吞吐 | 1.397363 GiB/s | **4.033523 GiB/s** |
+| 完整 model loading | 47.805247 s | **20.487954 s** |
+| model loading 减去 streaming 的算术差值 | 7.105247 s | 6.387954 s |
+
+吞吐按 `model_bytes / 2^30 / stream_seconds` 计算，达到原先的 **2.8865 倍**；streaming 用时降低 **65.36%**，完整 model loading 用时降低 **57.14%**。streaming 减少 26.60 s，完整加载减少 27.317293 s，差异主要集中在数据读取阶段，而非 CUDA Graph 或后续模型计算。上表最后一行只是日志时间的算术差值，不是独立 profiling 得到的阶段耗时；streaming 吞吐也不是网卡抓包带宽。
+
+可比性与直读路径的证据：
+
+- 同一节点、相同主容器及 sidecar 镜像 ID、相同 provider 文件哈希；运行库均为 vLLM 0.34.0、RunAI Model Streamer 0.17.1、Torch 2.14.0+cu130、LMCache 0.5.9+kaito.1。
+- 归一化生成的 ServiceAccount volume 名称及环境变量排列后，Pod spec 唯一变化是 `RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED="1" → "0"`。模型仍使用 `az://` 和 `runai_streamer`，不是换成其他格式或缩小模型。
+- 关闭后的实际 EngineCore 进程环境为 `"0"`，未映射 `libkaito_racer_cache.so`，仍映射 RunAI 原生 `libstreamer.so` / `libstreamerazure.so`。
+- 同一连续运行且没有重启的 dataplane，在 **02:49:34–03:39:50 UTC**、覆盖直读加载前后的快照中，memory/disk/peer/origin、delivery、owned read、publication、resident 和 dirty discard 计数全部零增量。因此这次不是读取原先留在 Racer NVMe 中的权重，也没有回填 Racer。
+- 这是一次顺序 on/off 对照，比跨节点历史对比更强，但并非随机化、多次重复的严格 benchmark；网络、Blob 服务端状态及其他时变负载仍可能影响结果。未做 wire trace，也不能据此断言 Blob 服务端内部是冷缓存。
+
+#### 原因一：回源缓存路径做了更多工作
+
+请求方向可简化为：
+
+```text
+原生直读：
+RunAI 原生 Azure backend → Azure Blob
+
+Racer 回源：
+RunAI → Go cache provider → loopback HTTP → racer-object sidecar
+      → 本地 UDS → Racer dataplane → origin → Azure Blob
+
+数据沿相应路径返回；Racer 还负责 page 管理、加密、缓存发布与 NVMe 持久化等。
+```
+
+原生直读不需要构建 Racer 缓存；Racer 则不是一个完全透明、零成本的旁路。之前开启 Racer 后的 dataplane 累计指标包括：
+
+| 指标 | 观察值 |
+|---|---:|
+| Origin fills | 3,672 |
+| 成功加密 payload | 61,452,451,624 bytes（57.232055 GiB） |
+| owned published payload / 当时 resident bytes | 54,996,006,248 bytes（51.219022 GiB） |
+| Dirty discards，原因 `memory_pressure` | 389 |
+
+**这些是该 dataplane 进程的累计值，不是有加载前快照支持的本次加载独立增量。** 它们证明这条路径承担大量缓存工作且发生过内存压力，但不能据此精确还原本次各来源字节占比或每项工作的墙钟耗时。resident 总量约为模型大小的 90.06%，也不证明每个对象都完整驻留，不能保证下一次完全热读。
+
+即使持久化异步执行，仍可能竞争 CPU、内存带宽、buffer 与队列资源；内存压力是值得追查的信号。**不能由此断言每个读取都等待 NVMe 落盘，更不能把多请求并发累计的加密/回源计时相加，当作 40.70 s 的串行耗时分解。**
+
+#### 原因二：相同环境变量不代表相同有效并发
+
+核查的当前 POC provider 代码中，`KAITO_RACER_MAX_CONCURRENCY` 同时用于请求 semaphore 及 HTTP 连接上限。此次值为 **16**；一个 slot 覆盖 fetch 请求、响应体读取以及可能的内部重试，而不只是建立连接。相关路径为 `tools/racer-cache-provider/provider.go` 的 `fetch` / `readOnce`。
+
+关闭 Racer 后，该变量虽然仍在进程环境里，**却不再控制 RunAI 原生 Azure backend**。原生路径的请求粒度、调度和有效并发不必与 Racer 相同。因此“只改了一个开关”不等于“在相同 I/O 调度下只去掉缓存写盘”。
+
+有效并发不足、slot 等待及分块服务时间是优先排查项，但现有证据没有测出原生路径的实际在途请求数量，也没有证明把 Racer 并发增大就一定能达到 4 GiB/s；并发增加还可能加重内存压力。
+
+#### 原因三：本地转发与缓冲区处理不是免费，也不是端到端零拷贝
+
+Racer POC 多了 HTTP/UDS 跨进程交付、响应处理、缓冲区管理和调度。provider 的 `pagecache.go` 已对完整页覆盖范围采用直接读入调用方 buffer 的路径；非完整页仍存在 page-cache buffer 到目标 buffer 的 `copy()`。
+
+因此，不能说所有权重都必然额外完整复制一次，也不能因为底层使用 owned-buffer 接口，就宣称从 Blob/NVMe 到 RunAI 的全链路零拷贝。在原生直读已经达到约 4 GiB/s 时，这些环节可能限制端到端吞吐；各项占比仍需 CPU profile、排队及吞吐分阶段测量确认。
+
+#### 为什么原生 Blob 甚至快于此前 Racer NVMe 热读？
+
+[测试报告](./racer-test-result.md) 中此前本地热读为 **18.78 s / 3.028364 GiB/s**，本次直读为 **14.10 s / 4.033523 GiB/s**，后者有效吞吐高约 **33.19%**。但两者来自不同节点/启动，不能作为严格的同节点热读 A/B。
+
+它提示：**存储介质更快，不保证经过缓存服务后端到端更快。** 即使从本地 NVMe 读取，后续解密、缓冲区处理、IPC/HTTP 交付和 provider 仍可能限制速度。故“冷读多写一次盘”不能自动解释全部历史现象；必须分别测冷回源、完整本地热读及原生直读。
+
+#### 验证优先级与选型含义
+
+当前最值得验证的是 **adapter 的有效并发/数据交付限制**，以及 **回源时缓存构建的额外资源竞争**。这是一组有证据支持的假设，不是已完成 profiling 的根因归属。
+
+| 优先级 | 建议验证 | 要回答的问题 |
+|---|---|---|
+| 1 | 同节点交替重复原生直读、Racer 回源；明确每次缓存初始状态 | 2.89 倍差距是否稳定，还是受服务端状态或时变负载影响？ |
+| 2 | Racer 并发 16 / 32 / 64，并同时记录在途请求、排队和内存压力 | 是否主要卡在并发或 slot 占用？增大并发会否恶化丢弃？ |
+| 3 | 分进程 CPU profile，并记录 origin、加密、交付各段时间 | 时间耗在 copy/HTTP/加密，还是等待数据与调度？ |
+| 4 | 若实现支持，在受控环境隔离持久化/缓存构建开销 | 回填本身增加多少成本，而非把所有差值归给写盘？ |
+| 5 | 同节点确认对象完整驻留后测热读 | 去除 Blob 回源后，缓存交付路径的上限是多少？ |
+
+以上是后续实验建议，本次分析没有修改集群配置、重启工作负载或触发新 benchmark。缓存清理和配置实验应在另行授权的测试环境中执行。
+
+**对选型的修正：** 对已经镜像到 Azure Blob、主要追求单实例加载延迟的当前场景，应把原生直读作为必要基线，而不是默认在 Racer 与 DACS 中二选一。通用源适配、跨节点复用、减少源站流量和大规模并发分发仍可能使缓存有价值，但须用对应 workload 验证；本次没有证明 DACS 比原生直读快，也没有证明 Racer 在所有工作负载下更慢。
+
+证据来源为 2026-12-08 两次只读运行采集，原始 kubeconfig、完整运行快照及凭据不随本文发布。开启 Racer 的 40.70 s 结果另见[测试报告](./racer-test-result.md) §34；本节补充记录后续 14.10 s 原生直读结果及归因边界。RunAI 版本语义可参考 [0.17.1 Azure cache loader 源码](https://github.com/dsx-ai-factory/model-streamer/blob/0.17.1/cpp/azure/azcache_provider/azcache_provider_loader.cc)：禁用值为字符串 `"0"`，而非 `"false"`。
 
 ---
 
@@ -474,13 +572,13 @@ Racer 在安全设计上更完整一些，文档提到：
 
 ### 方案 B：企业内模型仓库统一到 Azure Blob
 
-**建议选 DACS。**
+**先验证原生 Blob 直读；确有重复读取、源站流量或规模化分发需求时，再评估 DACS 等缓存方案。** DACS 的客户端适配优势不等于已证明比原生直读更快，见 §2.2。
 
 思路：
 
 - 先把模型镜像/同步到 Azure Blob
 - 下载服务改为优先从 Blob 读取
-- 用 DACS client / interception 做缓存与吞吐加速
+- 以原生直读为基线，验证 DACS client / interception 的缓存收益、延迟和源站流量，再决定是否启用
 
 这个方案更像：
 
@@ -508,7 +606,7 @@ Racer 在安全设计上更完整一些，文档提到：
 所以最终结论可以总结为：
 
 - **HuggingFace / 通用模型下载源：选 Racer**
-- **Azure Blob / ADLS 统一模型仓：选 DACS**
+- **Azure Blob / ADLS 统一模型仓：先测原生直读；需要缓存时优先评估 DACS 的适配性，并验证实际收益**
 - **KAITO 当前默认场景：更适合 Racer**
 
 ---
