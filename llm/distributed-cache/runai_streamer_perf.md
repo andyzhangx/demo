@@ -2,65 +2,61 @@
 
 ## Summary
 
-**五次测试均为同一节点、同一组模型对象的原生 Azure Blob 读取；没有客户端 NVMe / peer 权重缓存参与的证据。主要对比指标是 CPU streaming 有效 throughput。** 测试创建时间均为 **2026-12-08 UTC**；所有文件总大小均为 **61,066,575,656 bytes**。
+**六次均为同一节点、同一组模型对象的原生 Azure Blob 读取；没有客户端 NVMe / peer 权重缓存参与的证据。主要对比指标是 CPU streaming 有效 throughput。** 所有创建时间均为 **2026-12-08 UTC**，模型文件总大小均为 **61,066,575,656 bytes**。
 
-| 测试 / Pod 创建时间 | 镜像与软件组合 | Throughput（GiB/s） | 折算逻辑速率（Gbps，非实测 RX） | 相对前一次吞吐 |
-|---|---|---:|---:|---:|
-| 第一次 · 06:55:44 | MCR 旧镜像：vLLM 0.32 / RunAI 0.16 | **0.775466** | 6.661 | — |
-| 第二次 · 07:24:37 | 同一旧镜像 | **1.461271** | 12.552 | 1.884× |
-| 第三次 · 08:08:30 | 同一旧镜像 | **1.392232** | 11.959 | 0.953× |
-| 第四次 · 08:41:31 | andyzhangx 新镜像：vLLM 0.34 / RunAI 0.17.1 | **4.094505** | 35.172 | 2.941× |
-| **第五次 · 09:13:58（最新）** | **同一新镜像、相同运行参数** | **4.130187** | 35.478 | 1.009× |
+| 测试 / Pod 创建时间 | 镜像与软件组合 | `OMP_NUM_THREADS`（声明值） | Throughput（GiB/s） | 折算逻辑速率（Gbps，非实测 RX） | 相对前一次吞吐 |
+|---|---|---|---:|---:|---:|
+| 第一次 · 06:55:44 | MCR：vLLM 0.32 / RunAI 0.16 | 未显式设置 | **0.775466** | 6.661 | — |
+| 第二次 · 07:24:37 | 同一 MCR 旧镜像 | 未显式设置 | **1.461271** | 12.552 | 1.884× |
+| 第三次 · 08:08:30 | 同一 MCR 旧镜像 | 未显式设置 | **1.392232** | 11.959 | 0.953× |
+| 第四次 · 08:41:31 | andyzhangx：vLLM 0.34 / RunAI 0.17.1 | 未显式设置 | **4.094505** | 35.172 | 2.941× |
+| 第五次 · 09:13:58 | 同一 andyzhangx 新镜像 | 未显式设置 | **4.130187** | 35.478 | 1.009× |
+| **第六次 · 12:08:14（最新）** | **换回 MCR 旧镜像** | **1** | **2.502098** | 21.493 | 0.606× |
 
-- **新镜像两次：4.094505 / 4.130187 GiB/s，约 14 秒 streaming；旧镜像的第二、三次为 1.461271 / 1.392232 GiB/s。** 第三→第四次吞吐 **2.941×（+194.10%）**，但一次更换了整套镜像；第四→第五次参数完全相同，仅 **+0.87%**，不声称显著提升。
-- **参数变化边界：**第三→第四次只显式更换两个容器的 image，但实际 vLLM、RunAI、PyTorch/CUDA、LMCache 随镜像更新；第四→第五次完整规范化 Pod spec 和 effective engine config 均相同。详见 §9、§10。
-- **超过标称 20 Gbps 并不必然矛盾：**NC24ads_A100_v4 的分配网络带宽按 VM **出站**计量，Blob 下载主要是**入站**；Azure 文档说明入站不直接计量或限流。表中 Gbps 只是文件字节/loader 计时的折算，**不是网卡实测吞吐**。官方依据、换算和验证边界见文末 §11。
-- 五次观测不是受控 A/B；时间和集群负载等条件未固定。保留首次较慢结果，不以其作为唯一基线；不能由这些数据证明 RunAI 单个版本贡献，或 Blob 普遍快于缓存。
-
+- **最新第六次：22.73 s / 2.502098 GiB/s，完整加载 29.581620 s。** 相比同 MCR 镜像的第三次，吞吐 **1.797×（+79.72%）**；相比第五次新镜像，吞吐 **下降 39.42%**。不是一直升级的连续优化曲线：本轮配置已回到旧镜像，同时新增 OMP 环境变量。
+- **具体参数边界：**第三→第四次仅显式更换两个 image，带来整套软件栈变化；第四→第五次完整规范化 Pod spec / effective engine config 相同；第五→第六次变化为 **两个 image 换回 MCR + 主容器新增 `OMP_NUM_THREADS=1`**。与第三次比较，完整规范化 Pod spec **仅新增这一 OMP env**。详见 §9、§10、§12。
+- OMP 是候选影响因素，但仅凭一次跨时间观测不能证明全部提速由它造成；**声明 OMP=1 不等于已测得所有线程或 RunAI I/O 并发为 1**。PID1 可见 OMP=1，EngineCore 环境快照未见该值的限制见 §12.3。
+- 20 Gbps 是 NC24ads_A100_v4 的 VM 聚合出站分配带宽，不是同数值的下载入站硬上限；本轮折算 **21.493 Gbps** 及历史约 35.478 Gbps 均不是 NIC 实测值。官方依据与验证方法保留在 §11。
+- 六次不是受控 A/B：未固定时间/负载，保留首次较慢结果，不以其作为唯一基线。没有新 benchmark、模型重载或网络测试由本次调查触发。
 
 > 观测日期：2026-12-08（全部时间为 UTC）。目标 Pod：`qwen3-coder-30b-a3b-instruct-raw-qxjm9-0`。
-> 本文记录五次同名 Pod 重建后的真实启动，只读采集，不是受控 A/B benchmark。对照报告：[Racer test results](racer-test-result.md)、[Racer / DACS / 原生 Blob 路径分析](racer-vs-dacs-for-kaito-model-download.md)。
+> 本文记录六次同名 Pod 重建后的真实启动，只读采集，不是受控 A/B benchmark。对照报告：[Racer test results](racer-test-result.md)、[Racer / DACS / 原生 Blob 路径分析](racer-vs-dacs-for-kaito-model-download.md)。
 > 文中引用的 JSON / 日志文件属于私有调查证据包，并未随本文上传；关键日志、计数器和计算方法在正文中列出。
 
-## 最新结论与 Throughput 对比（第五次，09:45 UTC 采集）
+## 最新结论与 Throughput 对比（第六次，13:11 UTC 采集）
 
-**第五次是同一新镜像/同一参数下的新 Pod 加载：原生 RunAI Azure Blob 直读，throughput 为 4.130187 GiB/s，streaming 13.77 s，完整模型加载 20.344515 s。不是本机 NVMe 或 peer 权重缓存。**
+**新 Pod 换回 MCR 旧软件栈并设置 OMP_NUM_THREADS=1，streaming 22.73 s / 2.502098 GiB/s；完整模型加载 29.581620 s。实际仍走 native RunAI Azure Blob，不是本机 NVMe 或 peer 权重缓存。**
 
-**参数区别必须分两个阶段看：第三次 → 第四次是两个容器一起更换镜像/软件栈；第四次 → 第五次没有运行参数变化。** 后两次的完整 Pod spec（仅归一化自动 service-account 卷名）、完整 effective engine config、挂载配置、镜像 digest、运行库版本、模型对象与节点 UID/bootID 均相同。第五次没有切 graph、调整线程/并发、换模型或增加 GPU，详见 §10.2；此前升级的完整参数差异保留在 §9.2–§9.4。
+统一计算口径：`throughput = 61,066,575,656 bytes / 2^30 / CPU streaming seconds`。这是 loader 的逻辑有效吞吐，包含读取、等待与处理，不是 NIC/NVMe/Blob 服务端物理带宽或推理 tokens/s。
 
-统一计算口径：`throughput = 61,066,575,656 bytes / 2^30 / CPU streaming seconds`。这是权重流入 CPU 阶段的逻辑有效吞吐，包含 loader 等待/处理开销，**不是 NIC、NVMe 或 Blob 服务端物理带宽，也不是推理 tokens/s**。
-
-| 场景 | Throughput（GiB/s） | 相对本轮吞吐（该行 / 第五次） |
+| 场景 | Throughput（GiB/s） | 相对本轮吞吐（该行 / 第六次） |
 |---|---:|---:|
-| **本轮原生 Blob：第五次（09:13 创建，同第四次新栈/参数）** | 4.130187 | 1.000× |
-| 第四次原生 Blob（08:41 创建，新镜像 0.34/0.17.1 栈） | 4.094505 | 0.991× |
-| 第三次原生 Blob（08:08 创建，旧镜像） | 1.392232 | 0.337× |
-| 第二次原生 Blob（07:24 创建，旧镜像） | 1.461271 | 0.354× |
-| 首次原生 Blob（06:55 创建，旧镜像） | 0.775466 | 0.188× |
-| Racer §34：origin-fill-dominant | 1.397363 | 0.338× |
-| Racer §31：本机 warm NVMe + memory | 3.028364 | 0.733× |
-| Racer §29：peer-dominant | 2.122907 | 0.514× |
-| DACS 历史本机 warm | 2.251492 | 0.545× |
-| DACS 历史跨节点 warm | 1.822258 | 0.441× |
-| DACS 历史 partial-cold（混合缓存/Blob） | 0.270925 | 0.066× |
-| 另存历史：较新栈原生 Blob（不同节点） | 4.033523 | 0.977× |
+| **当前：第六次 MCR 旧镜像 + OMP=1** | 2.502098 | 1.000× |
+| 第五次 andyzhangx 新镜像，OMP 未显式设置 | 4.130187 | 1.651× |
+| 第四次同新镜像，OMP 未显式设置 | 4.094505 | 1.636× |
+| 第三次 MCR 旧镜像，OMP 未显式设置 | 1.392232 | 0.556× |
+| 第二次同旧镜像，OMP 未显式设置 | 1.461271 | 0.584× |
+| 首次同旧镜像，OMP 未显式设置 | 0.775466 | 0.310× |
+| Racer §34：origin-fill-dominant | 1.397363 | 0.558× |
+| Racer §31：本机 warm NVMe + memory | 3.028364 | 1.210× |
+| Racer §29：peer-dominant | 2.122907 | 0.848× |
+| DACS 历史本机 warm | 2.251492 | 0.900× |
+| DACS 历史跨节点 warm | 1.822258 | 0.728× |
+| DACS 历史 partial-cold（混合缓存/Blob） | 0.270925 | 0.108× |
+| 另存历史：较新栈 native Blob（不同节点） | 4.033523 | 1.612× |
 
-**最重要的吞吐结论（以下倍数方向为本轮 / 参考）：**
+**本轮 / 参考的比较：**
 
-- **第四次 → 第五次：4.094505 → 4.130187 GiB/s，吞吐高 0.87%，streaming 13.89 → 13.77 s，仅快 0.12 s。** Full load 20.327758 → 20.344515 s 反而多 0.016757 s，属于同一量级的重复观测，不声称统计显著提升或参数优化收益。
-- **两次同节点同新镜像约 14 秒的 native 路径得到复现。** 相较旧镜像第三次 1.392232 GiB/s，本轮为 **2.967×**；相较第二次和首次分别为 **2.826× / 5.326×**。旧栈存在明显波动，不选择首次较慢值作为唯一基线；不能将整套镜像升级的差异归因于单独 RunAI/CUDA/LMCache。
-- 相较报告 Racer origin-fill / 本机 warm / peer，本轮吞吐分别为 **2.956× / 1.364× / 1.946×**。这些是不同节点/provider/时间/缓存条件的观测比值，不证明 Blob 普遍快于缓存。
-- 与另一节点较新栈 native 历史 **14.10 s / 4.033523 GiB/s** 相比，本轮快 0.33 s，吞吐高 **2.40%**；该记录不是本轮新测，也不是 Racer 报告中的新增行。
-- 创建→Ready **313 → 233 s，减少 80 s**，其中创建→main 减少 **77 s**，主要是本轮镜像已在节点。**容器镜像缓存不是模型权重缓存**；main→Ready 只减少 3 s，不能将这 80 s 当作权重下载提速。
-- DACS partial-cold 是历史约 30% cache / 70% Blob-direct 的 **chunk 数**混合场景，不是纯无缓存基准。所有跨产品/版本比值只是观测比值，不是因果结论。
+- 与同 MCR 旧镜像第二、第三次比较：throughput 分别 **+71.23% / +79.72%**；streaming 耗时分别 **−41.60% / −44.36%**。与第三次的规范化 Pod spec 只差 OMP env；这是关联线索，不是随机交替、多轮统计或加载期 CPU profile 证明。
+- 与第五次新镜像比较：throughput **−39.42%**，streaming 耗时 **+65.07%**，full load **+45.40%**。此对比同时改变 image/软件栈和 OMP，不能归因于单一因素。
+- 与 Racer origin-fill / 本机 warm / peer 比较：本轮 throughput 分别 **1.791× / 0.826× / 1.179×**。不同栈/provider/节点/cache 情况，不是受控性能优劣结论。
+- DACS partial-cold 为约 30% cache / 70% Blob-direct 的历史 **chunk 数**混合场景，不是纯无缓存基准；另存 14.10 s native 是其它节点历史，不是本轮新测。
 
-本轮重新获取并校验 [`3bbaa6d` 的 racer-test-result.md](https://github.com/andyzhangx/demo/blob/3bbaa6d800d9e502191540dc1189b89e82590617/llm/distributed-cache/racer-test-result.md)，报告 blob 仍为 `e9ae6ef771ac203546aed994c11ec910905d8c0d`。本轮软件版本接近报告最新 Racer 栈，但不是同一镜像/provider/节点与缓存实验条件，仍不能视作严格对照。
-
-**来源证据：当前 native Azure loader / 库映射、无权重缓存挂载或本地权重、fresh inventory 无 live Racer dataplane；cache counter delta 不可用（null），不是 0。** 历史驱逐事件不在本次 fresh events 中，只引用清楚标记的历史快照。第五次详细结果与无参数变化的证据见 §10；§1–§9 保留前四次记录。
+本轮重新获取 [`2dcd8e1` 的 racer-test-result.md](https://github.com/andyzhangx/demo/blob/2dcd8e17229d8c175c978c93d06b86256cbbd5f9/llm/distributed-cache/racer-test-result.md)，报告 blob 仍为 `e9ae6ef771ac203546aed994c11ec910905d8c0d`。Fresh inventory 无 live Racer DP，source counter delta **null，不是 0**；历史驱逐事件不当作本次实时结果。最新参数/来源证据详见 §12，§1–§11 保留已有记录与带宽说明。
 
 ## 历史首次观测说明（以下 §1–§6 仅对应 07:11 采集）
 
-> 为保留可追溯性，以下历史正文中的“本次”“当前”和零计数差分均仅指 **06:55:44 创建、UID `45d5d5b0-…` 的首次观测**，不是上方 13.77 s 的第五次加载。第二次 38.92 s 见 §7，第三次 40.85 s 见 §8，第四次 13.89 s 及升级参数变化见 §9，第五次最新结果见 §10。
+> 为保留可追溯性，以下历史正文中的“本次”“当前”和零计数差分均仅指 **06:55:44 创建、UID `45d5d5b0-…` 的首次观测**，不是上方 22.73 s 的第六次加载。第二次 38.92 s 见 §7，第三次 40.85 s 见 §8，第四次 13.89 s 及镜像升级见 §9，第五次 13.77 s 见 §10，第六次最新结果及 OMP 参数变化见 §12。
 
 ### 历史结论
 
@@ -614,3 +610,83 @@ Accelerated Networking 可改善达到分配带宽时的效率和开销，但官
 4. 在相同镜像、节点、模型对象与显式参数下重复观测，并同步采集 CPU/网络利用率。一次采样不能证明稳定可达带宽，也不能隔离某个组件的性能贡献。
 
 **结论：NC24ads_A100_v4 的 20 Gbps 不是可直接套用的 Blob 下载入站硬上限；最新 4.130187 GiB/s 的 loader 结果因此并非规格矛盾。真实 NIC 接收吞吐仍待同窗口测量，不能混同于本报告的逻辑吞吐。**
+
+## 12. 第六次加载：换回 MCR 旧栈并新增 OMP=1（12:08 创建，13:11 采集）
+
+### 12.1 新加载身份与时间
+
+目标仍为 `default/qwen3-coder-30b-a3b-instruct-raw-qxjm9-0`，新 UID **`19c36e8e-d6f7-4852-9f0f-505845205d75`**。主容器/LMCache sidecar 均为新 containerID、restartCount=0、Ready；采集前后身份稳定。创建 **12:08:14**、main 启动 **12:08:35**、Ready **12:12:37 UTC**。仍是同节点 `aks-ws74ac8a072-23569052-vmss000000`，节点 UID/bootID 未变，NC24ads_A100_v4 / A100 80GB。
+
+```text
+2026-12-08T12:09:45.357126630Z [RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 22.73s, 2.5 GiB/s
+2026-12-08T12:09:47.090057653Z Model loading took 56.93 GiB memory and 29.581620 seconds
+2026-12-08T12:10:35.635042532Z [backbone] torch.compile took 47.52 s in total
+2026-12-08T12:11:25.011915561Z init engine (profile, create kv cache, warmup model) took 97.89 s (compilation: 47.52 s)
+```
+
+16 次 HEAD 的文件名/size/ETag/修改时间与此前相同，总 **61,066,575,656 bytes**；`/2^30/22.73 = 2.502098 GiB/s`，折算 **21.492855 Gbps**，不是实测 NIC RX。仅 metadata HEAD，没有下载模型 payload 或内容 hash 校验。
+
+| 阶段 | 第五次（新栈、OMP未设） | 第六次（旧栈、OMP=1） |
+|---|---:|---:|
+| CPU streaming | 13.77 s | **22.73 s** |
+| 完整模型加载（含 streaming） | 20.344515 s | **29.581620 s** |
+| torch.compile | 34.87 s | **47.52 s** |
+| Engine init（含 compile） | 86.67 s | **97.89 s** |
+| 创建→main | 11 s | **21 s** |
+| main→Ready | 222 s | **242 s** |
+| 创建→Ready | 233 s | **263 s** |
+
+包含关系不可重复相加。已有自动 startup benchmark 请求窗口约 **65.4 s**、phase约 **70.2 s**；本次调查未触发。**Fresh events 中没有保留 Pulled 记录，无法确定本次镜像拉取耗时或是否命中镜像缓存。** 不能因历史用过 MCR 镜像或 pre-main 仅21秒，就编造 `already present`/零下载结论；采集时服务Ready、0重启，残留startup probe事件不代表仍在失败。
+
+### 12.2 显式参数变化：相对第五次三项，相对第三次仅 OMP
+
+对完整 Pod spec 递归比较，只归一化自动生成的 `kube-api-access-*` 卷名，不忽略 env/命令/resources：
+
+| 参数 | 第五次 | 第六次 |
+|---|---|---|
+| 主容器 image | `andyzhangx/kaito-base:0.7.1` | **`mcr.microsoft.com/aks/kaito/kaito-base:0.7.1`** |
+| LMCache sidecar image | `andyzhangx/kaito-base:0.7.1` | **`mcr.microsoft.com/aks/kaito/kaito-base:0.7.1`** |
+| 主容器 `OMP_NUM_THREADS` | 未声明 | **`"1"`** |
+
+除此三项，规范化 spec 相同；与**第三次同 MCR 镜像**比较，则**仅新增 `OMP_NUM_THREADS=1`**。可用下面的 env 片段理解本轮新增的输入（此处不是本次调查执行的 patch）：
+
+```yaml
+env:
+  - name: OMP_NUM_THREADS
+    value: "1"
+```
+
+镜像带来的实际运行包变化：
+
+| 组件 | 第五次 | 第六次（与前三次旧镜像一致） |
+|---|---|---|
+| 两容器 image digest | `sha256:f4888f818f5c0a17a178e397bb8d715894914731e9c7ad7747483e5acbecb8a6` | **`sha256:af847d5096a22dad21b7c7873b64a71ec94cde06524d757803e5e1256f817d43`** |
+| vLLM | `0.34.0` | **`0.32.0+cu129`** |
+| RunAI core / Azure | `0.17.1 / 0.17.1` | **`0.16.0 / 0.16.0`** |
+| PyTorch / CUDA build | `2.14.0+cu130` | **`2.13.0+cu129`** |
+| LMCache | `0.5.9+kaito.1` | **`0.5.6`** |
+
+未改变的声明参数：command/args、其余 Pod env、resources/probes/mounts、模型 URI、配置文件；仍为 TP1、BF16、gpu-memory-utilization=0.92、有效max-model-len=4096。Graph 模式仍是 **FULL_AND_PIECEWISE，不是 FULL_DECODE_ONLY**，pin-memory=1、deep-gemm=0、FlashInfer sampler=0。完整 effective engine config 与第五次并不相同：回到旧 vLLM 后，部分新版本 prefill/decode graph/kernel 字段不再出现在日志中，属于版本 schema/实现变化，不是新增显式 CLI 开关；缺失不等于已证明旧行为相反。
+
+### 12.3 OMP 设定的证据与归因限制
+
+- Pod spec 确认主容器新增 **OMP_NUM_THREADS="1"**，实际 PID1 的环境也确认为 **1**。
+- EngineCore PID **111** 的 `/proc/.../environ` 快照未列出该值；进程标题修改及启动后 setenv 可能影响环境快照。**不能因此断言 OMP 未生效，也不能断言所有计算线程实际只有1个。**
+- 这不是 RunAI 的 I/O concurrency 参数，不能据 OMP=1 推断下载连接数或 reader 并发为1。没有新增 RunAI concurrency/chunk/memory override 的证据。
+- 与同旧镜像第三次相比：stream **40.85→22.73 s**、throughput **1.392232→2.502098 GiB/s（+79.72%）**；与第二次相比 throughput **+71.23%**。这是值得后续验证的关联线索。
+- 但旧镜像未设 OMP 的三次结果已在 **73.34/38.92/40.85 s** 间波动；不同时间、集群负载和存储服务状态未固定。**不能把本次全部提速直接归于 OMP=1。** “限制 CPU 并行可能减小线程争用”只能作为假设，需要加载期间实际线程数、CPU利用率/调度、网络/Blob请求profile及多次交替实验验证。
+- 与第五次相比同时改变了镜像和 OMP，不能做 OMP-only 比较；本次也没有执行任何新 A/B、benchmark 或线程 profiling。
+
+### 12.4 模型来源仍为 native Blob
+
+EngineCore PID111 映射原生 `libstreamer.so` 和 `libstreamerazure.so`，模型仍为 `az://...` + `runai_streamer`；没有 Racer/DACS provider/相关配置、没有本地 `.safetensors` 权重、没有权重 PVC/hostPath/NVMe 挂载。物理 `Microsoft NVMe Direct Disk` 的存在不代表缓存命中，LMCache sidecar是KV缓存，不是模型文件缓存。
+
+Fresh 全局 inventory 没有 live Racer dataplane，相关DSdesired/ready=0；`cache-diagnostics.json.targets={}`。历史DP驱逐/旧节点移除来自明确归档的08:23事件，不在本轮fresh事件中。没有覆盖本次加载且属于同一进程的前后metrics，故 **counter delta=null，不是0**。不能沿用首次零增量或用累计命中分摊本轮。
+
+因此高置信为 **原生 RunAI Azure Blob 直读，而非本机NVMe/peer权重缓存**。post-load inventory不是连续流量历史；无packettrace或Blob服务端逐字节审计，不声称精确物理来源百分比或Azure内部cache状态。
+
+### 12.5 验证与最终判断
+
+私有证据包 `qwen3-raw-load-analysis-20261208-1306` 包含 Pod/runtime/HEAD/log/inventory、`configuration-comparison.json`、`summary.json`、`validation.json`、`parent-validation.json` 和非凭据文件hash。独立复核了vs第五次的两个image+OMP变更、vs第三次仅OMP变更、原始计时、UID/digest/模型大小、native maps和鲜活事件限制。
+
+**第六次：旧镜像 + OMP=1，22.73 s / 2.502098 GiB/s，比之前旧镜像快，但仍慢于新镜像约14秒的两次观测。** 运行参数差异已明确，不把一次非受控观测写成OMP因果结论，也不把逻辑吞吐当NIC实测速率。本次只补录只读调查，未修改集群、重启、清缓存、触发新加载/benchmark、下载模型payload或上传凭据。
