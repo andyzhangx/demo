@@ -1,5 +1,7 @@
 # DACS test result — first-pod cold path on `andy-aks135` (2026-07-31)
 
+> Latest observation: [2026-12-10 Qwen3 — **1.05 GiB/s**, Blob-dominant loading with a **remote OS-disk cache, not NVMe**](#qwen3-coder-30b-a3b-blob-dominant-loading-with-a-4-gib-remote-os-disk-cache-2026-12-10).
+
 Follow-up to the [cache locality run on 2026-07-29](./enable-dacs-in-kaito-workspace.md#cache-locality-follow-up-2026-07-29-cluster-andy-aks135).
 This note records a **fresh cold-start** observation on the same cluster after
 the DACS cache-server pod was restarted, and clarifies a common source of
@@ -1640,3 +1642,187 @@ The warmer measures the sidecar's prefetch/fill step, while the
 `Overall time to stream ...` line measures the main container's actual
 model-read path during vLLM initialization. For locality analysis, the
 main-container streamer numbers are the authoritative comparison.
+
+---
+
+## Qwen3-Coder-30B-A3B: Blob-dominant loading with a 4 GiB remote OS-disk cache (2026-12-10)
+
+### Key result: 1.05 GiB/s, not a local-NVMe or warm-peer result
+
+For pod `default/qwen3-coder-30b-a3b-instruct-7kfvz-0`, RunAI streamed
+**61,066,575,656 bytes (56.872680 GiB) in 54.13 seconds**, giving an effective
+model-read throughput of **1.050668 GiB/s (1.128147 GB/s)**. The streamer log
+rounds this to **1.1 GiB/s**. Full model loading took **65.083829 seconds**.
+
+**The weight-loading path was overwhelmingly Azure Blob, with a small number
+of remote DACS hits. The DACS cache lived on a different CPU node's OS disk,
+not on the inference node's NVMe and not on a remote NVMe device.**
+
+This is a read-only analysis of an existing startup, not a newly initiated
+benchmark. No pod was restarted, no cache was flushed, and no model payload
+was downloaded by the analysis. Credentials and raw logs are not published.
+
+### Throughput and timing
+
+| Metric | Observed value | Interpretation |
+|---|---:|---|
+| Weight payload | 16 shards; **61,066,575,656 bytes** | Approximately **56.87 GiB** |
+| CPU streaming time | **54.13 s** | RunAI's model-read window |
+| Derived streaming throughput | **1.050668 GiB/s** | Payload bytes / 54.13 s / 2^30; not a NIC bandwidth measurement |
+| Streamer-reported throughput | **1.1 GiB/s** | Rounded by the log |
+| Full model loading | **65.083829 s** | Includes streaming plus model-loading work |
+| Engine initialization | **86.44 s** | Includes profiling, KV-cache setup and warmup |
+| Pod creation to Ready | **383 s** | Includes scheduling, image pull, startup and probes |
+| Main-container start to Ready | **266 s** | Not a model-download measurement |
+
+These timers have different boundaries and overlap; **do not sum them**.
+
+```text
+[RunAI Streamer] Overall time to stream 56.9 GiB of all files to cpu: 54.13s, 1.1 GiB/s
+```
+
+Startup timestamps (UTC):
+
+| Event | Time |
+|---|---|
+| Pod created | 13:47:21 |
+| Main container started | 13:49:18 |
+| Application startup complete | 13:52:29.616 |
+| Pod Ready | 13:53:44 |
+
+The main image pull took **103.275 s**. The pod also ran its own **60-second
+startup benchmark** before becoming Ready. Neither should be attributed to
+weight-transfer time.
+
+### Where the model bytes came from
+
+The model URI was an Azure Blob `az://` path ending in
+`models/Qwen/Qwen3-Coder-30B-A3B-Instruct/`. URI presence alone does not establish
+whether reads hit a cache; the final client counters provide the stronger
+evidence:
+
+```text
+ReadChunk stats:
+  ChunkSize=8388608 Total=7538
+  PrefetchCache=0 RemoteCache=41 RemoteClient=7497
+  ZeroCopy=0 SubChunk=361
+
+ReadFile requested stats:
+  TotalReads=7538 TotalBytes=61066575656 MaxReadBytes=8388608
+```
+
+| Read source | Final request count | Request share |
+|---|---:|---:|
+| Original Azure storage client / Blob path (`RemoteClient`) | **7,497** | **99.46%** |
+| Remote DACS cache (`RemoteCache`) | **41** | **0.54%** |
+| Prefetch cache | **0** | **0%** |
+
+These are **request-count shares, not exact byte percentages**. Chunk sizes
+and partial reads must not be ignored when converting counts to bytes.
+
+The separate `GetPropertiesCacheHit=7522` / `GetPropertiesCacheMiss=16`
+counters describe **metadata caching**, not cached model-weight delivery.
+They do not contradict the Blob-dominant payload path.
+
+The inference pod used the remote `cache-sample` service in `kaito-workspace`,
+with client mode enabled and zero-copy disabled. There was no local DACS
+NVMe-cache volume mounted into the inference pod. Thus the 41 cache hits
+represent the remote-cache path, not a local warm-NVMe load.
+
+### Cache location: remote CPU node, OS disk, emptyDir — NOT NVMe
+
+| Component | Placement / configuration |
+|---|---|
+| Inference pod | GPU node, **Standard_NC24ads_A100_v4** |
+| DACS cache pod | **`kaito-workspace/cache-sample-0`**, on a different CPU node |
+| Cache node SKU | **Standard_D2s_v5** |
+| Server cache capacity | **4,294,967,296 bytes = 4 GiB** |
+| Kubernetes backing volume | **`emptyDir`**, `sizeLimit: 9Gi` |
+| Container cache directory | **`/var/lib/ssd/cacheserver`** |
+| Actual filesystem/device | **ext4 on `/dev/root`, backed by the node's `/dev/sda` OS disk** |
+| Local NVMe used for this model-read path | **No** |
+
+The filesystem checks, with the per-pod path shortened, showed:
+
+```text
+df -T /var/lib/ssd/cacheserver:
+  Filesystem: /dev/root
+  Type:       ext4
+
+findmnt -T /var/lib/ssd/cacheserver:
+  /dev/root[/var/lib/kubelet/pods/<pod-uid>/volumes/
+            kubernetes.io~empty-dir/cache-data-volume/ssd0]
+
+lsblk:
+  sda      disk 128G
+  sda1     part 127G   /var/lib/ssd/cacheserver
+```
+
+**A directory named `ssd` is not evidence of NVMe backing.** The actual
+mount/device mapping establishes that this cache is on the CPU node's OS
+disk. Potential local storage on the GPU node is not used by this path.
+
+### Cache-full errors and retry overhead
+
+The configured **4 GiB** cache is only about **7%** of this model's weight
+payload, so it cannot retain the entire model for a subsequent fully warm
+startup. The captured server logs repeatedly reported:
+
+```text
+TotalCachedSize 4309271608 exceeds CacheSize 4294967296
+```
+
+The captured logs contained more than **5,000 upload rejections**, and the
+client performed upload retries up to **5/5**. This demonstrates unsuccessful
+cache-fill work in addition to the Blob-read path.
+
+The errors and retries are a plausible source of extra overhead, but this
+single observation does **not** isolate how many seconds they contributed.
+Do not attribute the entire throughput difference to retries or to the disk
+without a controlled comparison.
+
+### Comparison with the pinned Racer report
+
+Reference: [`racer-test-result.md` at `ce43e6a`](https://github.com/andyzhangx/demo/blob/ce43e6a2962ea37734f7afaba304d1b63d59aa99/llm/distributed-cache/racer-test-result.md).
+All rows below use the same reported payload size of **61,066,575,656 bytes**.
+
+| Scenario | CPU streaming time | Derived throughput | Full model load |
+|---|---:|---:|---:|
+| **This DACS run: Blob-dominant + a few remote-cache hits** | **54.13 s** | **1.050668 GiB/s** | **65.083829 s** |
+| Racer report: Dec 8 Blob-dominant observation (§34) | 40.70 s | 1.397363 GiB/s | 47.805247 s |
+| Racer report: Dec 7 local warm NVMe + memory (§31) | 18.78 s | 3.028364 GiB/s | 25.076916 s |
+| Racer report: Dec 6 remote warm-NVMe peer (§29) | 26.79 s | 2.122907 GiB/s | 33.026847 s |
+
+This run's streaming time is **33.0% longer** than the historical Blob case,
+**2.88x** the local-warm time, and **2.02x** the remote-peer time. These are
+**historical, uncontrolled comparisons**, not a matched implementation
+benchmark or proof of a single bottleneck.
+
+In particular, the reference's Racer raw-NVMe/cache topology is not the same
+as this run's remote DACS **4 GiB OS-disk** cache. Reference observations also
+include partially resident cache states; a cache being present does not
+establish that a complete model is warm for the next startup.
+
+Current runtime versions were vLLM **0.34.0**, PyTorch **2.14.0+cu130**, RunAI
+**0.17.1**, and LMCache **0.5.9+kaito.2**. The reference uses the same first
+three versions, with LMCache **0.5.9+kaito.1**. Current environment values were
+`OMP_NUM_THREADS=1` and `OMP_WAIT_POLICY=PASSIVE`; their individual performance
+impact was not isolated in this observation.
+
+### Next steps before calling this an NVMe/peer-cache benchmark
+
+1. Put the cache on **verified NVMe-backed storage**, and provide enough
+   usable capacity for the entire model plus headroom, for example **80 GiB
+   or more**. Align server limits with real volume/node capacity; simply
+   enlarging this small CPU node's OS-disk `emptyDir` is not equivalent.
+2. Address cache-full write admission, eviction and upload retries, so a
+   failed cache fill does not unnecessarily delay origin reads.
+3. Repeat origin/local-warm/remote-warm measurements with comparable
+   software and placement, and establish sufficient residency first.
+4. Capture source counters across each load window. Keep CPU streaming,
+   full model loading, image pulls and readiness timings separate.
+
+**Bottom line:** this observation measures approximately **1.05 GiB/s of
+Blob-dominant model streaming**, alongside a capacity-constrained **remote
+OS-disk cache**. It does not measure local NVMe throughput or a predominantly
+warm-peer model load.
