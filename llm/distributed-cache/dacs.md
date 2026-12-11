@@ -5,10 +5,14 @@ namespace `dacs-cache-system`) on 2026-07-29. Focus is on what each
 workload in the namespace actually does, how they relate to each other,
 and where the current bottlenecks are.
 
-> **Latest 2026-12-11 update:** [KAITO-specific GPU selector recommendation and revision 6 outcome](#kaito-specific-gpu-selector-recommendation-and-revision-6-outcome-2026-12-11).
-> Revision 6 is deployed with `accelerator=nvidia`, two Ready prerequisite Pods,
-> and verified GPU NVMe mounts. The recommended `kaito.sh/machine-type=gpu`
-> configuration is **not applied** and still needs post-renderer validation.
+> **Latest 2026-12-11 applied change:** [CacheServer migrated to GPU NVMe: revision 7](#cacheserver-migrated-to-gpu-nvme-revision-7-2026-12-11).
+> Revision 7 is deployed: one Ready CacheServer now uses verified GPU NVMe hostPath
+> with a 100 GiB limit. The model was not restarted; the cache is cold and no new
+> performance test was run. Prerequisites still select `accelerator=nvidia`.
+>
+> **Earlier 2026-12-11 record:** [KAITO-specific GPU selector recommendation and revision 6 outcome](#kaito-specific-gpu-selector-recommendation-and-revision-6-outcome-2026-12-11).
+> Revision 6 prepared GPU NVMe. Its recommended KAITO-specific **prerequisite**
+> selector remains unapplied; revision 7 applies that selector only to the **Cache CR**.
 >
 > **Earlier 2026-12-11 record:** [GPU-colocated NVMe prerequisite configuration and execution record](#gpu-colocated-nvme-prerequisites--implementation-record-2026-12-11).
 > Revision 4 failed its zero-node hook check; no NVMe was initialized in that attempt.
@@ -1166,6 +1170,267 @@ Before a separately authorized deployment:
 This publication changes documentation only: it does not apply the new
 selector, modify the shared override or post-renderer, label nodes, or
 perform any cluster write.
+
+## CacheServer migrated to GPU NVMe: revision 7 (2026-12-11)
+
+### Applied result and scope
+
+The separately authorized CacheServer migration completed at **15:09 UTC**.
+This supersedes the earlier CPU-cache placement, not the historical revision
+4/6 records above. Release `workspace` in `kaito-workspace` is **revision 7,
+`deployed`**; the normal `dacs-prereq-rollout` hook **Succeeded** at 15:09:03
+UTC. No hook was skipped and no rollback was performed.
+
+- `Cache/cache-sample` now selects **`kaito.sh/machine-type=gpu`**, tolerates
+  **`sku=gpu:NoSchedule`**, and uses non-ephemeral **hostPath
+  `/var/lib/ssd/cacheserver`** instead of CPU-node `emptyDir` on the OS disk.
+- **`serverSizeInGB: 100` means 100 GiB**, despite the field name: the
+  controller multiplies by `1024 * 1024 * 1024`. Both the running environment
+  and startup command confirm **107,374,182,400 bytes**, replacing 4 GiB.
+  This provides space for the previously measured approximately 56.87 GiB
+  model with headroom; it is a server limit, not a disk reservation or proof
+  that a model has been cached.
+- Static scaling stays **one CacheServer**, not one per GPU. CPU request/limit
+  remain **250m / 1**, memory request/limit **100Mi / 2Gi**, and server threads
+  **8**. Images and the other Cache settings were preserved.
+- `cache-sample-0` is Running/Ready on the current **A100 GPU node**, colocated
+  with the existing Qwen model. The StatefulSet UID stayed unchanged: its
+  normal rolling update replaced the cache Pod; no manual StatefulSet,
+  Cache CR, PV, or PVC deletion was necessary.
+- Container `findmnt` reports **`/dev/nvme0n1[/ssd0]`, ext4**, mounted at
+  `/var/lib/ssd/cacheserver`. Filesystem size is **943,971,160,064 bytes**;
+  available space immediately after startup was **895,944,269,824 bytes**.
+  This is verified NVMe, not merely a directory named `ssd` on the OS disk.
+- The chart mounts hostPath using `subPath: ssd0`. Therefore the server's
+  container cache root `/var/lib/ssd/cacheserver/cache-sample/cache` maps to
+  host **`/var/lib/ssd/cacheserver/ssd0/cache-sample/cache`** on that device.
+- Both the cache service and discovery service endpoints target the new
+  Ready cache Pod. Discovery still advertises a count of **1**. Cache status
+  reports `ReplicasReady`, `PodsScheduled`, and `Ready` as True.
+- The existing Qwen model Pod retained its **UID, entire spec, GPU placement,
+  Ready state, and zero restarts**. No model restart, inference, benchmark,
+  prewarm, or model-payload download was initiated.
+
+**Prerequisite selector is a separate setting.** It remains exactly
+`accelerator=nvidia`, local CSI remains disabled, and its live Ready count
+at this migration was **1/1**. The earlier **two-GPU** observation belongs
+to revision 6's earlier verification; the refreshed inventory had only
+**one matching GPU node**, a replacement A100. No node or cloud resource was
+created by this migration. The recommended KAITO-specific **prerequisite**
+selector above is **still unapplied**; only the **Cache CR's** KAITO selector
+was applied here. No GPU disk was reinitialized, formatted, or wiped.
+
+### 1. Back up and verify before changing the release
+
+Use private files with restricted permissions; never publish raw values,
+manifests, environment snapshots, or cluster credentials. Commands below
+use local placeholders for the already authenticated cluster and the
+**complete matching workspace chart, including bundled dependencies**.
+Do not substitute a same-version public chart whose content differs.
+
+```bash
+umask 077
+NS=kaito-workspace
+RELEASE=workspace
+PRIVATE=/path/to/private-migration-backup
+CHART=/path/to/verified-full-chart/workspace
+POST_RENDERER="$PRIVATE/selector-post-renderer.py"
+mkdir -p "$PRIVATE"
+chmod 700 "$PRIVATE"
+
+helm history "$RELEASE" -n "$NS" -o json > "$PRIVATE/history.json"
+helm get values "$RELEASE" -n "$NS" -o json > "$PRIVATE/values.json"
+helm get values "$RELEASE" -n "$NS" --all -o json > "$PRIVATE/all-values.json"
+helm get manifest "$RELEASE" -n "$NS" > "$PRIVATE/manifest.yaml"
+helm get hooks "$RELEASE" -n "$NS" > "$PRIVATE/hooks.yaml"
+kubectl get caches -A -o json > "$PRIVATE/caches.json"
+kubectl get crd caches.storage.azure.com -o json > "$PRIVATE/cache-crd.json"
+kubectl get nodes -o json > "$PRIVATE/nodes.json"
+kubectl get pods,sts,ds,deploy,svc,endpointslices -A -o json > "$PRIVATE/workloads.json"
+kubectl get pv -o json > "$PRIVATE/pv.json"
+kubectl get pvc -A -o json > "$PRIVATE/pvc.json"
+
+kubectl get nodes -l kaito.sh/machine-type=gpu
+kubectl -n "$NS" get ds dacs-prereq -o wide
+kubectl -n "$NS" get cache cache-sample -o yaml
+kubectl -n "$NS" get sts cache-sample -o yaml
+```
+
+For **every** matching GPU node, inspect the existing mount and consumers
+before admitting a CacheServer there. The applied run used read-only
+`exec`/`nsenter` through an already-running Blob CSI node Pod on that node;
+it created no debug Pod. Select the correct node Pod and permitted
+container rather than copying a stale Pod name:
+
+```bash
+BLOB_CSI_POD='<existing-blob-csi-pod-on-the-reviewed-gpu-node>'
+kubectl -n kube-system exec "$BLOB_CSI_POD" -c blob -- \
+  nsenter -t 1 -m -- sh -c '
+    findmnt -M /var/lib/ssd/cacheserver -o SOURCE,FSTYPE,TARGET,OPTIONS
+    df -B1 /var/lib/ssd/cacheserver
+    lsblk -b -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS
+    du -sh /var/lib/ssd/cacheserver
+    find /var/lib/ssd/cacheserver -maxdepth 3 -mindepth 1 -print
+  '
+```
+
+The preflight found ext4 on `/dev/nvme0n1`, approximately 896 GB available,
+and only `lost+found` beneath the mount. Reviewed Cache CRs, hostPath users,
+and PV/PVC consumers showed no competing cache directory. GPU labels alone
+do not prove disk safety. Stop if the path falls back to the OS disk, is
+not mounted, lacks capacity, or is owned by another consumer. Existing
+prerequisite automation can act on newly eligible nodes; adding GPU nodes
+requires a separate disk-ownership and initialization review.
+
+The installed Cache schema supports `storage.hostPath` and tolerations.
+Controller-template review confirmed that this particular `emptyDir` to
+hostPath change affects the Pod template, **not immutable StatefulSet
+volumeClaimTemplates**; the existing StatefulSet had no claim templates.
+Do not generalize that conclusion to PVC-backed deployments. The controller
+can recreate a StatefulSet on immutable-field errors: if preflight predicts
+such a change, stop and obtain explicit data-impact approval before applying.
+
+### 2. Overlay: change only CacheServer scheduling, storage, and capacity
+
+Save this as `cache-nvme.override.yaml` in the private directory. It is a
+**merge overlay on the current complete release values**, not a replacement
+for the entire Cache spec. Required scaling and resource fields are retained.
+
+```yaml
+cache:
+  providers:
+    dacs:
+      cache:
+        spec:
+          nodeSelectorKey: kaito.sh/machine-type
+          nodeSelectorValue: gpu
+          tolerations:
+            - key: sku
+              operator: Equal
+              value: gpu
+              effect: NoSchedule
+          storage:
+            ephemeral: false
+            hostPath:
+              nodeCacheFolderPath: /var/lib/ssd/cacheserver
+          serverSizeInGB: 100
+```
+
+Do **not** add the unapplied prerequisite-selector overlay from the previous
+section to this migration. The previously reviewed strict post-renderer is
+required on this Helm 3.16.4/chart combination to **preserve the existing
+prerequisite selector**, not to modify CacheServer scheduling. It accepts
+only `accelerator: nvidia`, optionally accompanied by the accidentally
+reintroduced `dacs.azure.com/processing-unit: cpu`; it removes only that CPU
+line from `DaemonSet/dacs-prereq`, verifies exactly one target and the exact
+expected semantic change, and otherwise preserves manifest bytes. Its
+assertions must fail on any unexpected selector. Reuse the reviewed local
+executable for this unchanged prerequisite policy, not an unguarded global
+text substitution. The earlier warning against reusing it for a **new
+prerequisite KAITO selector** still applies.
+
+```bash
+helm upgrade "$RELEASE" "$CHART" -n "$NS" --reuse-values \
+  -f "$PRIVATE/values.json" -f "$PRIVATE/cache-nvme.override.yaml" \
+  --post-renderer "$POST_RENDERER" --dry-run=server -o json \
+  > "$PRIVATE/upgrade-dryrun.json" 2> "$PRIVATE/upgrade-dryrun.stderr"
+```
+
+Review parsed manifests and hooks against the backup before applying.
+The actual review found **53 resources: only `Cache/cache-sample` changed**
+(selector key/value, tolerations, storage, and size); the other **52 were
+unchanged**. Hook content was equivalent except a final script newline.
+The old `hostPath: null` became the intended map, with `ephemeral: false`;
+there was no surviving `emptyDir` in the generated cache Pod. Prerequisite,
+Workspace/controller environment, webhooks, model configuration, images,
+and unrelated resources were unchanged. A local template alone is not a
+substitute for this server upgrade dry run.
+
+### 3. Apply the reviewed upgrade and verify actual storage
+
+This is a single-replica rolling update: a brief cache-service interruption
+and loss of the old Pod's **ephemeral cache** are expected. This procedure
+does not copy old cache data; it does not explicitly clean an old cache
+directory or delete persistent data. Run only after authorizing that impact.
+
+```bash
+helm upgrade "$RELEASE" "$CHART" -n "$NS" --reuse-values \
+  -f "$PRIVATE/values.json" -f "$PRIVATE/cache-nvme.override.yaml" \
+  --post-renderer "$POST_RENDERER" --wait --timeout 12m -o json \
+  > "$PRIVATE/upgrade.json" 2> "$PRIVATE/upgrade.stderr"
+
+kubectl -n "$NS" rollout status sts/cache-sample --timeout=300s
+helm status "$RELEASE" -n "$NS" -o json > "$PRIVATE/release-after.json"
+kubectl -n "$NS" get cache cache-sample -o yaml
+kubectl -n "$NS" get pod cache-sample-0 -o wide
+kubectl -n "$NS" get endpointslices \
+  -l kubernetes.io/service-name=cache-sample -o yaml
+kubectl -n "$NS" get endpointslices \
+  -l kubernetes.io/service-name=cache-sample-discovery -o yaml
+kubectl -n "$NS" get cm cache-sample-discovery-config -o yaml
+
+kubectl -n "$NS" exec cache-sample-0 -- sh -c '
+  findmnt -T /var/lib/ssd/cacheserver -o SOURCE,FSTYPE,TARGET,OPTIONS
+  df -B1 /var/lib/ssd/cacheserver
+  printenv CACHESERVER_CACHE_SIZE_BYTES CACHESERVER_CACHE_PATH CACHESERVER_THREADPOOL_SIZE
+  du -sh /var/lib/ssd/cacheserver
+'
+kubectl -n "$NS" logs cache-sample-0 > "$PRIVATE/cache-startup.log"
+```
+
+Check hook `last_run.phase: Succeeded` in Helm metadata; automatic hook
+cleanup means absence of the Job is not evidence of success. Verify the
+live release manifest against the reviewed render, endpoint target Pod
+UIDs, and the model's UID/spec/Ready/restart count against the backup.
+Inspect the corresponding **host** cache root with `findmnt -T` as well.
+Do not print or publish full environment snapshots.
+
+Observed sanitized checks:
+
+```text
+release: revision 7, deployed
+cache: 1 desired / 1 current / Ready=True
+prerequisite selector: accelerator=nvidia; Ready=1/1
+container mount: /dev/nvme0n1[/ssd0] ext4 /var/lib/ssd/cacheserver
+server capacity: 107374182400 bytes (100 GiB)
+server startup: --sizeLimitBytes 107374182400
+server listening: port 9065, threadpool 8
+model: same UID/spec/node, Ready, restarts 0
+```
+
+Current startup logs confirm an **empty cache**, no prior snapshot, and the
+100 GiB limit, not the former 4 GiB limit. The server logged that InfiniBand
+was unavailable and continued without IB; it subsequently started the TCP
+listener normally. Historical 4 GiB upload-retry/full-cache logs are not
+new failures of this Pod.
+
+### Cold-cache, topology, and rollback limits
+
+This was a **configuration and health verification, not a performance
+experiment**. No inference, model reload, benchmark, prewarm, or payload
+transfer was triggered. The new cache started cold; no model-cache hit,
+load-time improvement, or removal of Blob traffic has been demonstrated.
+The existing model was already loaded and stayed untouched.
+
+One cache replica on one GPU node does **not** provide a local CacheServer
+on every GPU. Currently the existing model and server share the A100 node;
+clients on any other GPU node would use a **cross-node peer** path if they
+use this server. Even same-node access may use the network client protocol,
+not direct local-file reads. Cache misses and eviction can still cause Blob
+reads; capacity alone guarantees neither hit rate nor performance.
+**LMCache KV caching and DACS model-weight caching remain distinct systems**;
+this change only migrates the DACS weight-cache backend.
+
+No automatic rollback was configured or attempted. A rollback cannot
+restore the deleted Pod's old `emptyDir` data, and NVMe hostPath data is
+node-local, not durable across node replacement. Rolling back an arbitrary
+older Helm revision may also restore incompatible prerequisite selectors
+or re-enable local CSI disk ownership conflicts. If recovery is needed,
+review a targeted reversal of the Cache fields against **current** values,
+keep the validated prerequisite/local-CSI policy, and dry-run it with the
+same safeguards before a separately approved apply. Do not delete Cache
+CRs/PVs/PVCs, wipe NVMe, or force-recreate storage objects as an automatic
+recovery step.
 
 ## See also
 
