@@ -5,6 +5,9 @@ namespace `dacs-cache-system`) on 2026-07-29. Focus is on what each
 workload in the namespace actually does, how they relate to each other,
 and where the current bottlenecks are.
 
+> **2026-12-11 update:** [GPU-colocated NVMe prerequisite configuration and execution record](#gpu-colocated-nvme-prerequisites--implementation-record-2026-12-11).
+> The override applied, but revision 4 failed its zero-node hook check; no NVMe was initialized.
+
 ## What was running
 
 ```console
@@ -755,6 +758,270 @@ vLLM launch to read from `status.modelPath`. If no matching ModelMirror
 exists, vLLM falls back to `huggingface_hub.snapshot_download()` and
 pays the HF Hub round-trip per pod — which also **bypasses DACS entirely**
 unless `--load-format=runai_streamer` is being used.
+
+## GPU-colocated NVMe prerequisites — implementation record (2026-12-11)
+
+**Outcome: configuration applied, but Helm revision 4 failed; no NVMe was
+initialized.** This section records a separate, newer installation using
+Helm release `workspace` in namespace `kaito-workspace`. It does not replace
+the July observations above: the current prerequisite DaemonSet is named
+`dacs-prereq`, and the existing CacheServer still runs on a CPU node with
+ephemeral storage, not GPU-local NVMe.
+
+### Scope and disk-safety boundary
+
+For GPU-colocated DACS, run the prerequisite only on the reviewed GPU nodes
+that will actually host the DACS NVMe cache. It need not run on every GPU
+node. Its node selector and tolerations are independent of the CacheServer
+and controller scheduling settings.
+
+Disabling `localCSIDriver.useLocalCSIDriver` removes local CSI components
+**for the entire Helm release**, not just GPU nodes. Check all consumers
+before doing so. This does not migrate or erase existing local CSI data,
+and it does not automatically make previously used disks eligible for DACS.
+
+The pinned prerequisite script is privileged and scans whole NVMe devices:
+
+- One eligible disk is formatted with `mkfs.ext4 -F`; multiple eligible
+  disks are assembled into a new RAID0 array and formatted. This can destroy
+  data; review disk ownership, signatures, mounts, RAID membership, PV/PVC
+  dependencies, and obtain explicit initialization authorization first.
+- Devices with existing signatures, direct mounts, or RAID membership are
+  generally skipped. Do not wipe them merely to get a successful rollout.
+- An already-mounted target causes an early successful exit without checking
+  its backing device. Likewise, **no eligible disks can return success
+  without creating an NVMe mount**. A Ready prerequisite Pod alone is not
+  proof of usable NVMe.
+- Before a CacheServer hostPath rollout, verify the real host mount at
+  `/var/lib/ssd/cacheserver`, backing device/filesystem, and free capacity.
+  A directory existing on the OS disk is not sufficient and can lead to
+  OS-disk fallback. Use approved host access to inspect `findmnt -T
+  /var/lib/ssd/cacheserver`, `lsblk -f`, and `df -hT`; confirm the path is
+  the intended NVMe/RAID mount rather than just a directory under `/`.
+
+**The enabled DaemonSet can initialize disks as soon as a matching node
+appears.** Review disks before adding a matching label or changing the
+selector, not after a Pod starts.
+
+### 1. Back up and verify the installed release and chart
+
+The commands below are reusable examples with private paths replaced by
+placeholders; do not copy credentials, raw values, manifests, or private
+controller environment values into a public report.
+
+```bash
+export KUBECONFIG='<private-kubeconfig-path>'
+umask 077
+mkdir -p ./private-dacs-backup
+helm list --namespace kaito-workspace --all
+helm history workspace --namespace kaito-workspace \
+  > ./private-dacs-backup/history.txt
+helm get values workspace --namespace kaito-workspace -o yaml \
+  > ./private-dacs-backup/user-values.yaml
+helm get values workspace --namespace kaito-workspace --all -o yaml \
+  > ./private-dacs-backup/all-values.yaml
+helm get manifest workspace --namespace kaito-workspace \
+  > ./private-dacs-backup/manifest.yaml
+helm get hooks workspace --namespace kaito-workspace \
+  > ./private-dacs-backup/hooks.yaml
+kubectl get pv -o yaml > ./private-dacs-backup/pv.yaml
+kubectl get pvc -A -o yaml > ./private-dacs-backup/pvc.yaml
+kubectl get nodes --show-labels > ./private-dacs-backup/nodes.txt
+```
+
+Also snapshot the live Cache/Workspace desired configuration, controllers,
+webhook rules, Pod identities/restart counts, and storage registrations.
+Inspect PV drivers and all direct/local storage consumers, not just PVC
+names. This execution found 13 Blob CSI PVs and no local CSI PV/PVC
+consumer. Save the last successful release's values and manifest as a
+baseline if the latest revision is already failed.
+
+The installed chart was **workspace 0.13.0**, with DACS dependency
+`0.1.0-pr189.71faac8`. A complete matching source chart was obtained from
+[KAITO commit `a7d09a67ab1142ae0980bbc4c5992fef9f778d94`](https://github.com/kaito-project/kaito/commit/a7d09a67ab1142ae0980bbc4c5992fef9f778d94),
+including `Chart.lock` and all five vendored dependency archives. Rendering
+it with the deployed revision-2 values matched every parsed resource in
+that revision's stored manifest. The public OCI `workspace:0.13.0` was
+**not equivalent**: it lacked this installation's DACS dependency. An
+incomplete chart reconstructed from Helm release JSON is not a substitute
+either; that JSON can omit dependency contents. Preserve the verified
+bundled dependencies instead of updating them during this change.
+
+### 2. Use the correct GPU prerequisite override
+
+Save this as `gpu-prereq.override.yaml`. These are the exact configuration
+values applied on December 11 (preparation-only comments omitted):
+
+```yaml
+localCSIDriver:
+  useLocalCSIDriver: false
+
+dacs:
+  cacheServerPrereq:
+    enabled: true
+    nodeSelector:
+      dacs.azure.com/processing-unit: gpu
+    tolerations:
+      - key: sku
+        operator: Equal
+        value: gpu
+        effect: NoSchedule
+```
+
+This is an overlay, **not a complete values file**. DACS itself was already
+enabled in the existing release. In this chart, the local CSI dependency
+condition is `localCSIDriver.useLocalCSIDriver`, **not**
+`localCSIDriver.enabled`.
+
+The default prerequisite selector is
+`dacs.azure.com/processing-unit: cpu`. Override that **same key** as above:
+adding a different selector key can leave the inherited CPU constraint in
+place because Helm merges maps. If intentionally selecting by another
+label, remove the inherited key with `null` and inspect the rendered
+selector. A `sku=gpu:NoSchedule` toleration merely permits scheduling onto
+that taint; it neither selects GPU nodes nor adds any node label.
+
+```bash
+kubectl get nodes -l 'dacs.azure.com/processing-unit=gpu'
+```
+
+A normal successful deployment requires at least one suitable matching
+node. In this execution there were **zero**; the authorized configuration
+was applied without broadening the selector or labeling nodes, and the
+normal hook subsequently failed as described below.
+
+### 3. Render, review, and upgrade with existing values
+
+First render or perform a server dry run with the complete matching chart
+and merged existing values. Keep all output private; it may include
+Secrets or environment values. For example, after the backups above:
+
+```bash
+helm upgrade workspace '<matching-chart-path>' \
+  --namespace kaito-workspace \
+  --reuse-values --values ./gpu-prereq.override.yaml \
+  --dry-run=server > ./private-dacs-backup/upgrade-dry-run.txt
+```
+
+Compare both the last deployed manifest and current live resources. Review
+all removals, additions, image changes, controller environment changes,
+and admission webhook rules before allowing the upgrade. A dry run does
+not execute the disk setup or prove disk safety.
+
+Preflight rendering exposed differences from live Workspace Deployment
+environment entries and InferenceSet webhook rules. Private snapshots were
+saved and restoring those specific fields was authorized if needed.
+**Final verification showed both fields unchanged, with the same resource
+versions; no restoration patch was required or performed.** Do not assume
+that comparing two Helm renders alone captures live customizations.
+
+The actual upgrade used the following command shape; only the private
+kubeconfig/chart paths and override location are generalized here:
+
+```bash
+export KUBECONFIG='<private-kubeconfig-path>'
+helm upgrade workspace '<matching-chart-path>' \
+  --namespace kaito-workspace \
+  --reuse-values \
+  --values ./gpu-prereq.override.yaml \
+  --wait --timeout 5m
+```
+
+This produced revision 4 at approximately 11:11 UTC on 2026-12-11. No
+hook bypass, automatic rollback, dependency/image upgrade, or retry was
+performed. Helm returned exit code 1: resource changes had applied, but
+the post-upgrade prerequisite validation failed.
+
+### 4. Verify resources, hook logs, and actual storage separately
+
+```bash
+helm status workspace --namespace kaito-workspace
+helm history workspace --namespace kaito-workspace
+kubectl -n kaito-workspace get daemonset csi-local-node
+kubectl -n kaito-workspace get daemonset dacs-prereq -o wide
+kubectl -n kaito-workspace get daemonset dacs-prereq \
+  -o jsonpath='{.status.desiredNumberScheduled}/{.status.currentNumberScheduled}/{.status.numberReady}{"\n"}'
+kubectl -n kaito-workspace get pods \
+  -l 'app.kubernetes.io/name=dacs-prereq,app.kubernetes.io/instance=workspace' \
+  -o wide
+kubectl -n kaito-workspace get job dacs-prereq-rollout
+kubectl -n kaito-workspace logs job/dacs-prereq-rollout
+```
+
+For this attempt, `csi-local-node` returning `NotFound` was expected.
+Observed results:
+
+| Check | Actual result |
+|---|---|
+| local CSI | `csi-local-node` DaemonSet and its five Pods removed; release-owned manager and other local CSI resources removed |
+| Remaining registration | `CSIDriver/localdisk.csi.acstor.io` remained because it was not in the old Helm manifest; this does not mean the driver is still running |
+| Prerequisite DaemonSet | Created with the exact GPU selector and toleration above |
+| Matching nodes; desired/current/ready | **0 nodes; 0/0/0** |
+| Prerequisite setup Pods | **None**; no NVMe initialization occurred |
+| Post-upgrade hook | `dacs-prereq-rollout` failed with `BackoffLimitExceeded`; container exit code 1 |
+| Helm release | Revision **4**, status **failed**, not `deployed` |
+| Existing workloads | A100/H100 model Pods, CPU CacheServer, DACS manager, and Workspace controller remained Running/Ready with unchanged identities, placements, and restart counts |
+
+The Pod `dacs-prereq-rollout-x6ndh` belonged to the **post-upgrade check
+Job**, not the NVMe setup DaemonSet. Its log started with:
+
+```text
+daemon set "dacs-prereq" successfully rolled out
+No nodes match the prerequisite DaemonSet
+```
+
+These lines are not contradictory. `kubectl rollout status` can succeed
+for a DaemonSet with zero desired Pods. The bundled hook then checks that
+the desired count is nonzero and explicitly fails otherwise. Consequently,
+“successfully rolled out” alone was not a successful prerequisite setup.
+The hook failure did not undo the already-applied configuration.
+
+No node labels were changed, no CPU CacheServer was migrated, no model
+configuration was modified, no disks were wiped, and no rollback was
+performed. Existing PV/PVC and CRD identities were preserved. Since no
+setup Pod ran, this execution makes **no claim of a verified NVMe mount**.
+
+### 5. Follow-up to reach a usable GPU cache (not executed)
+
+1. Identify the current intended GPU cache nodes; do not reuse disk
+   assumptions about a node that has since been replaced. Check NVMe
+   ownership, signatures, mounts, RAID state, and all storage consumers.
+   Obtain explicit authorization for any initialization or data migration.
+2. Only after that review, make the intended nodes eligible by adding
+   `dacs.azure.com/processing-unit=gpu`, or deliberately correct the
+   prerequisite selector in Helm values. Do not label every GPU node by
+   default. The already-enabled DaemonSet may start formatting immediately
+   when a node matches.
+3. Inspect each actual prerequisite Pod's init-container logs, require a
+   nonzero desired count with all intended nodes Ready, and independently
+   verify the host NVMe/RAID mount and capacity. Resolve skipped/in-use
+   disks safely rather than interpreting a successful exit as proof.
+4. After the eligibility/storage issue is resolved and the upgrade is
+   authorized, repeat the reviewed Helm upgrade above with the corrected
+   overlay and complete matching chart. This reruns the normal
+   post-upgrade hook; its `before-hook-creation` policy replaces the old
+   hook Job. Verify both the hook and Helm release succeed. Deleting a
+   failed Pod does not repair eligibility or Helm status; do not skip the
+   hook to make the deployment appear successful.
+5. **CacheServer migration is a separate change.** Configure its own
+   scheduling selector and GPU toleration, and change storage to
+   non-ephemeral hostPath `/var/lib/ssd/cacheserver` only on prepared nodes.
+   For this chart, these settings belong under
+   `cache.providers.dacs.cache.spec`: `nodeSelectorKey`,
+   `nodeSelectorValue`, `tolerations`, `storage.ephemeral: false`, and
+   `storage.hostPath.nodeCacheFolderPath`. Keep existing required capacity,
+   scaling, and resource fields, and verify the live CRD supports the
+   fields before applying. `dacs.manager.tolerations` only affects the
+   controller; enabling the prerequisite alone does not move the cache or
+   change its existing ephemeral storage.
+
+Pinned source references for the reviewed prerequisite behavior:
+
+- [DACS dependency/alias configuration](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/src/subsystems/cache-controller/charts/dacs/Chart.yaml)
+- [Prerequisite defaults](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/values.yaml)
+- [DaemonSet selector and tolerations](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/templates/daemonset.yaml)
+- [NVMe setup script](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/scripts/setup-raid.sh)
+- [Rollout validation script](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/scripts/rollout-check.sh)
 
 ## See also
 
