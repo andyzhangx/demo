@@ -40,9 +40,9 @@ The checkpoint has **16 safetensors files totaling 61,066,575,656 bytes = 56.872
 |---|---|
 | Model / architecture | `Qwen/Qwen3-Coder-30B-A3B-Instruct`; `Qwen3MoeForCausalLM` / `qwen3_moe` |
 | Model structure | 48 layers; hidden size 2048; 32 attention heads; 4 KV heads; head dimension 128; 128 experts / 8 selected per token |
-| Model source | `az://<storage-account>/models/Qwen3-Coder-30B-A3B-Instruct` (account redacted; no signed URL) |
+| Model source | `az://<model-container>/Qwen/Qwen3-Coder-30B-A3B-Instruct` (container identifier redacted; no signed URL) |
 | Local metadata / tokenizer path | `/root/.cache/vllm/assets/model_streamer/602c4cba`; this path is not evidence that all weights remain cached on local disk |
-| Served model name | `qwen3-coder-30b-a3b-instruct` on both GPUs, including H100 |
+| Served model name | A100: `qwen3-coder-30b-a3b-instruct`; H100: `qwen3-coder-30b-a3b-instruct-h100` |
 | Model/tokenizer revision | `None` in engine configuration; no immutable model revision was captured |
 | Tokenizer / trust | `tokenizer_mode=auto`; `skip_tokenizer_init=False`; `trust_remote_code=True` |
 | Dtype / quantization | `torch.bfloat16`; `quantization=None`; `quantization_config=None` |
@@ -107,15 +107,31 @@ inference_config:
     max-model-len: 4096
 main_launch:
   entrypoint: python3 /workspace/vllm/inference_api.py
-  model: az://<storage-account>/models/Qwen3-Coder-30B-A3B-Instruct
-  load-format: runai_streamer
-  served-model-name: qwen3-coder-30b-a3b-instruct
+  compilation-config.pass_config.fuse_allreduce_rms: false
+  config_format: auto
+  dtype: bfloat16
+  enable-auto-tool-choice: true
   gpu-memory-utilization: 0.92
-  port: 5000
+  kaito-config-file: /mnt/config/inference_config.yaml
+  kv-events-config:
+    enable_kv_cache_events: true
+  load-format: runai_streamer
+  max-model-len: auto  # Resolved with the mounted config to 4096.
+  model: az://<model-container>/Qwen/Qwen3-Coder-30B-A3B-Instruct
+  reasoning-parser: qwen3
+  served-model-name:
+    A100: qwen3-coder-30b-a3b-instruct
+    H100: qwen3-coder-30b-a3b-instruct-h100
+  shutdown-timeout: 50
+  tensor-parallel-size: 1
+  tokenizer_mode: auto
+  tool-call-parser: qwen3_xml
+  trust-remote-code: true
+integration_settings:  # Effective integration/defaults, not extra explicit pod command flags.
+  API-port: 5000
   kv-cache-cpu-offload: true
   lmcache-cpu-memory-utilization: 0.5
   lmcache-cpu-offload-init-size-gb: 1
-  config-file: /mnt/config/inference_config.yaml
 safe_environment:
   KAITO_PROCESSOR: Qwen/Qwen3-Coder-30B-A3B-Instruct
   KAITO_LMCACHE_DEPLOYMENT_MODE: sidecar
