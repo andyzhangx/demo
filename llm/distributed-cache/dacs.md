@@ -5,8 +5,14 @@ namespace `dacs-cache-system`) on 2026-07-29. Focus is on what each
 workload in the namespace actually does, how they relate to each other,
 and where the current bottlenecks are.
 
-> **2026-12-11 update:** [GPU-colocated NVMe prerequisite configuration and execution record](#gpu-colocated-nvme-prerequisites--implementation-record-2026-12-11).
-> The override applied, but revision 4 failed its zero-node hook check; no NVMe was initialized.
+> **Latest 2026-12-11 update:** [KAITO-specific GPU selector recommendation and revision 6 outcome](#kaito-specific-gpu-selector-recommendation-and-revision-6-outcome-2026-12-11).
+> Revision 6 is deployed with `accelerator=nvidia`, two Ready prerequisite Pods,
+> and verified GPU NVMe mounts. The recommended `kaito.sh/machine-type=gpu`
+> configuration is **not applied** and still needs post-renderer validation.
+>
+> **Earlier 2026-12-11 record:** [GPU-colocated NVMe prerequisite configuration and execution record](#gpu-colocated-nvme-prerequisites--implementation-record-2026-12-11).
+> Revision 4 failed its zero-node hook check; no NVMe was initialized in that attempt.
+> Its commands and unexecuted follow-up describe that historical attempt, not the current upgrade procedure.
 
 ## What was running
 
@@ -1022,6 +1028,144 @@ Pinned source references for the reviewed prerequisite behavior:
 - [DaemonSet selector and tolerations](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/templates/daemonset.yaml)
 - [NVMe setup script](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/scripts/setup-raid.sh)
 - [Rollout validation script](https://github.com/Azure/dacs/blob/71faac8377292e790a2291c6f9e0543d584a920c/helm/dacs-prereq/scripts/rollout-check.sh)
+
+## KAITO-specific GPU selector recommendation and revision 6 outcome (2026-12-11)
+
+### Observed revision 6 result: deployed with `accelerator=nvidia`
+
+The subsequent authorized deployment completed at 11:49 UTC using the same
+verified workspace 0.13.0 chart and bundled dependencies described above:
+
+- Helm revision **6** is **deployed**. The live `dacs-prereq` node selector
+  is exactly `accelerator: nvidia`; `dacs.azure.com/processing-unit` is
+  absent. local CSI remains disabled.
+- Both intended GPU nodes (A100 and H100) have prerequisite Pods Ready:
+  desired/current/updated/ready/available are **2/2**. Init containers
+  exited successfully with zero restarts.
+- The normal post-upgrade rollout hook **Succeeded** at 11:48:54 UTC.
+  Helm hook metadata records success; the chart's `hook-succeeded` policy
+  then automatically deleted the hook Job/Pod. Absence alone is not proof
+  of success. No hook was bypassed and no rollback was performed.
+- After read-only disk/dependency checks and explicit initialization
+  authorization, each node's previously unused NVMe was formatted as
+  **ext4**, labeled `dacs`, and mounted at **`/var/lib/ssd/cacheserver`**.
+  Independent host mount/device checks confirmed NVMe, not an OS-disk
+  directory. No wipe, teardown, or RAID creation was performed.
+- Both model Pods and the CPU CacheServer remained Ready with unchanged
+  Pod identities/specifications/placements and zero restarts. Workspace
+  environment entries and InferenceSet webhook rules were unchanged.
+  **The CPU CacheServer was not migrated**; GPU NVMe preparation alone
+  does not change CacheServer scheduling or storage.
+
+Revision 5 had first failed because Helm used the last successful revision
+2 as its update base, leaving the failed revision 4's old live GPU selector
+key in place despite a corrected rendered manifest. No disk initialization
+occurred during that failed attempt. A separately authorized, guarded
+selector-only correction removed the stale live key, after which the
+reviewed normal upgrade completed as revision 6. This is a historical
+recovery record, not a recommendation to patch live resources blindly.
+
+### Recommended KAITO-specific values: not applied
+
+At the 11:52 UTC read-only check, both GPU nodes already carried
+`kaito.sh/machine-type=gpu` and `accelerator=nvidia`; the three CPU nodes
+carried neither label. **No node labels were added or changed.** For a
+KAITO-specific prerequisite policy, the recommended overlay is:
+
+```yaml
+localCSIDriver:
+  useLocalCSIDriver: false
+
+dacs:
+  cacheServerPrereq:
+    enabled: true
+    nodeSelector:
+      dacs.azure.com/processing-unit: null
+      accelerator: null
+      kaito.sh/machine-type: gpu
+    tolerations:
+      - key: sku
+        operator: Equal
+        value: gpu
+        effect: NoSchedule
+```
+
+This is a **new recommendation, not an applied or server-validated
+configuration**. Revision 6 still uses `accelerator=nvidia`. It remains an
+overlay on the existing DACS-enabled release, not a complete values file;
+disabling local CSI still affects the entire release.
+
+The two explicit `null` values request removal of the historical
+`dacs.azure.com/processing-unit` selector (whether `gpu` in earlier user
+values or `cpu` from chart defaults) and revision 6's `accelerator`
+selector. Helm merges maps, and Kubernetes combines selector entries with
+**AND**: merely adding the KAITO key can retain unwanted constraints.
+The final expected `spec.template.spec.nodeSelector` on `DaemonSet/dacs-prereq`
+is **only**:
+
+```yaml
+nodeSelector:
+  kaito.sh/machine-type: gpu
+```
+
+The `sku=gpu:NoSchedule` toleration permits scheduling onto that taint; it
+does not select nodes, add labels, or guarantee that other taints are
+covered. The KAITO GPU label also does **not** guarantee that NVMe exists,
+is unused, or has enough capacity. This selector applies to **all matching
+GPU nodes**, including future additions. An enabled prerequisite DaemonSet
+can automatically start disk setup, including potential formatting, when
+any new matching GPU node appears. Review disk ownership, signatures,
+mounts, RAID state, and storage consumers and authorize initialization
+before making a node eligible. If only a subset of GPUs should participate,
+use a separately reviewed explicit opt-in label/policy rather than this
+all-matching-GPU selector.
+
+### Required rendering safeguards before a future upgrade
+
+**The YAML overlay alone is not sufficient on the observed Helm/chart
+combination.** With Helm 3.16.4, local `helm template` removed a nested
+selector set to `null`, but the server upgrade dry run merged nested
+dependency defaults again and reintroduced
+`dacs.azure.com/processing-unit: cpu`. Revision 6 therefore used a strict,
+selector-only post-renderer with `--reuse-values`.
+
+That existing post-renderer explicitly expects `accelerator: nvidia`
+(with or without the reintroduced CPU default), removes only the old
+`dacs.azure.com/processing-unit: cpu` line, and preserves every other
+manifest byte. **Do not reuse it unchanged for the KAITO selector**: its
+assertions reject the new intended selector. No replacement post-renderer
+has been applied or validated as part of this documentation update.
+
+Before a separately authorized deployment:
+
+1. Recheck the intended matching nodes and disk safety, and privately back
+   up current Helm values/manifests, live resources, and relevant workload
+   state. Use the complete matching chart and existing values; do not
+   change dependencies or images as part of this selector change.
+2. Update and revalidate the post-renderer's strict input/output assertions
+   for `kaito.sh/machine-type: gpu`. Recheck its narrowly scoped logic that
+   removes only the reintroduced old default key from `dacs-prereq`.
+   Require the final selector map to equal the single-key map above;
+   reject unexpected selectors, retained `accelerator` entries, ambiguous
+   edits, or changes outside the intended selector. Do not silently strip
+   arbitrary keys to force a successful render.
+3. Run a private **server upgrade dry run** with existing values,
+   `--reuse-values`, the proposed overlay, and the reviewed post-renderer.
+   Check the exact final selector and compare both rendered and live
+   resources, including failed-release drift. Require **no extra diff**
+   beyond the intended prerequisite selector change; verify other values,
+   Cache settings, controller environment, and webhook rules are preserved.
+   A local template alone is insufficient, and a dry run proves neither
+   disk safety nor successful initialization.
+4. Review the results and obtain explicit upgrade/initialization
+   authorization before applying anything. Keep the normal rollout hook;
+   afterward verify Helm status, hook success, nonzero prerequisite count,
+   actual host NVMe mounts/capacity, and existing workload health. Treat
+   any CacheServer migration as a separate authorized change.
+
+This publication changes documentation only: it does not apply the new
+selector, modify the shared override or post-renderer, label nodes, or
+perform any cluster write.
 
 ## See also
 
