@@ -1,6 +1,6 @@
 # DACS + RunAI Streamer: Qwen3 30B cold-fill versus warm NVMe-cache throughput
 
-**Observed startups:** 2026-12-12 (UTC). **Report updated:** 2026-12-12.
+**Observed startups:** 2026-12-12 (UTC), at 07:48:49, 08:56:47, and 09:43:57. **Latest read-only recheck:** 11:28 UTC on 2026-12-12.
 
 This report includes only DACS startup observations in which the CacheServer was available. The earlier cache-unavailable observation and comparisons derived from it have been removed. Repeated inspections of one Pod instance are not counted as independent benchmark repetitions.
 
@@ -9,11 +9,14 @@ This report includes only DACS startup observations in which the CacheServer was
 | DACS startup | Actual weight path | Streaming | **Logical throughput** | Full model loading |
 |---|---|---:|---:|---:|
 | **07:48:49 — cold cache** | Blob-dominant reads **plus full-model fill** into a same-node NVMe-backed CacheServer | **116.75 s** | **0.487132 GiB/s** | **123.309685 s** |
-| **08:56:47 — warm cache** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads recorded** | **87.89 s** | **0.647089 GiB/s** | **94.425638 s** |
+| **08:56:47 — warm cache A** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads recorded** | **87.89 s** | **0.647089 GiB/s** | **94.425638 s** |
+| **09:43:57 — warm cache B (current)** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads recorded** | **89.62 s** | **0.634598 GiB/s** | **95.914332 s** |
 
-Both startups read the same **61,066,575,656 bytes = 56.872680463 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`.
+All three startups read the same **61,066,575,656 bytes = 56.872680463 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`.
 
-**Warm-cache streaming took 24.72% less time and achieved 32.84% higher throughput than cold fill.** Neither startup used a cross-node cache peer. The warm run still has substantial cache-service overhead; the resource and latency evidence below supports the constrained cache read path as a bottleneck candidate, not a physical NVMe bandwidth ceiling.
+**Warm A took 24.72% less streaming time and achieved 32.84% higher throughput than cold fill. Warm B took 1.97% longer than warm A**, remaining in the same performance range. None of these startups used a cross-node cache peer. Both warm runs still have substantial cache-service overhead; the evidence below supports the constrained cache read path as a bottleneck candidate, not a physical NVMe bandwidth ceiling.
+
+The inspections requested at **09:56 and 11:28** examined **the same warm B Pod and startup**, not two independent benchmark repetitions. The 11:28 recheck verified unchanged identities, zero restarts, and identical server upload/download payload counters.
 
 ## 2. Environment and measurement scope
 
@@ -33,7 +36,7 @@ Both startups read the same **61,066,575,656 bytes = 56.872680463 GiB**, compris
 | Cache capacity / backing | 100 GiB / real NVMe-backed hostPath |
 | `OMP_NUM_THREADS` / `OMP_WAIT_POLICY` | Unset in the inspected main and EngineCore processes |
 
-The two Pods ran on the same GPU node with the same immutable main-container image digest. Main-container specs differed only in the generated Kubernetes ServiceAccount volume name. Unset OpenMP variables do not establish the actual thread count.
+All three Pods ran on the same GPU node with the same immutable main-container image digest. The 11:28 inspection reverified **vLLM 0.34.0**, **RunAI Streamer core/azure 0.17.1**, and **PyTorch 2.14.0+cu130**. Main-container specs differed only in the generated Kubernetes ServiceAccount volume name. Unset OpenMP variables do not establish the actual thread count.
 
 Read-only mount inspection verified:
 
@@ -111,7 +114,7 @@ The post-cold-load server upload latency sum was **900,593 ms / 7,300 requests**
 
 The post-cold-load cgroup snapshot also showed CPU throttling and memory-limit pressure (`memory.events max`), with no OOM kills. These do not isolate the respective contributions of CPU copies, memory reclaim, networking, and disk writeback.
 
-## 4. Warm-cache startup: all weight reads served by same-node cache
+## 4. Warm cache A (08:56:47): all weight reads served by same-node cache
 
 A **new Pod instance** was created at **08:56:47 UTC**, its main container started at **08:56:58**, and it became Ready at **09:01:59**. Its identity and zero restarts were verified before and after the 09:37 inspection. It is not the earlier cold-load instance despite having the same Pod name.
 
@@ -167,25 +170,85 @@ This is strong corroboration of **substantial physical NVMe reads**, not an enti
 
 The interval spans two inspections, not exact load-start/load-end samples. Server totals include **16 more download requests than the model client's 7,538**, and slightly more payload than the model size. Those extra operations are not independently attributed. Thus the device and server deltas are supporting interval evidence, not exact per-model-request accounting. Some data may still have been served by OS page cache.
 
+### 4.4 Warm cache B (09:43:57): latest startup and 11:28 recheck
+
+A second warm-cache Pod was created at **09:43:57 UTC**, its main container started at **09:44:09**, and it became Ready at **09:49:10**. It had a different UID from warm A. The inspections requested at 09:56 and 11:28 confirmed the **same warm B UID/container identities and zero restarts**, with the same continuously running CacheServer.
+
+```text
+09:46:23.703508534Z [RunAI Streamer]
+  Overall time to stream 56.9 GiB of all files to cpu: 89.62s, 649.8 MiB/s
+
+09:46:23.706288037Z (EngineCore pid=203), final counters:
+  ReadChunk: ChunkSize=8388608 Total=7538
+    PrefetchCache=0 RemoteCache=7538 RemoteClient=0 ZeroCopy=7032 SubChunk=361
+  ReadFile requested: TotalReads=7538 TotalBytes=61066575656
+  ReadFile serviced:  TotalReads=7538 TotalBytes=61066575656
+  GetProperties: Total=7538 CacheHit=7538 CacheMiss=0
+
+09:46:25.421930286Z
+  Model loading took 56.93 GiB memory and 95.914332 seconds
+```
+
+Fresh HEAD-only metadata again matched the final model-read byte totals:
+
+```text
+Warm B streaming throughput = 61,066,575,656 / 2^30 / 89.62
+                            = 0.634598 GiB/s = 649.83 MiB/s
+```
+
+**All 7,538 recorded reads came from the same-node CacheServer, with zero recorded Blob payload reads.** CacheSize was already the complete **61,066,575,656 bytes at 09:43:50**, before this Pod was created, and remained unchanged through the load. The real mount remained `/dev/nvme0n1[/ssd0]`, ext4; discovery/EndpointSlices still identified only the colocated CacheServer, not a cross-node peer.
+
+The **11:28 recheck** found these server payload counters unchanged from the 09:56-request inspection:
+
+| Server counter | At both inspections |
+|---|---:|
+| Successful download count | **15,344** |
+| Download payload bytes | **123,698,023,728** |
+| Successful upload count | **7,300** |
+| Upload payload bytes | **61,066,575,656** |
+
+This supports that no additional cache upload/download payload was served between those snapshots. It is not a new throughput measurement. Fresh file metadata again showed **7,284 payload files / 61,066,575,656 bytes**. The separate `snapshot/current.snapshot` metadata file is excluded from payload-size accounting.
+
+For context, the previously captured **warm A post-load snapshot → warm B post-load snapshot** interval of the same CacheServer showed:
+
+| Interval metric | Change |
+|---|---:|
+| Download count | **+7,554** |
+| Download payload | **+61,168,739,416 bytes** |
+| Upload count / payload | **0 / 0** |
+| NVMe physical reads | **+55.492371 GiB** |
+| CPU usage | **+90.119042 CPU-seconds** |
+| System share of added CPU time | **99.373%** |
+| CPU throttled periods | **+895** |
+
+These values support another substantial NVMe-backed cache read, with no model refill, and repeat the evidence of CPU/kernel pressure. The cache configuration remained **1 CPU / 2 GiB / 8 workers**. The approximately 90 CPU-seconds are close to the 89.62-second stream, supporting a CPU-constrained read-service hypothesis; the interval is broader than the exact load window, so this is not an isolated causal measurement. Server counts again contain 16 more downloads than the model's 7,538; those extra requests are not independently attributed.
+
+The client `ZeroCopy=7032` count overlaps its cache-read count. The inspected server configuration was **`CACHESERVER_USE_ZEROCOPY=0`**. Neither the client count nor the same-node placement establishes server zero-copy, RDMA, or GPU Direct.
+
+Warm B streamed **1.97% longer than warm A**. The two warm startups are in the same performance range; the 11:28 reinspection adds verification, not a third warm test. The observed rate must not be presented as a raw NVMe bandwidth limit.
+
 ## 5. Throughput comparison with Racer
 
-The latest reference fetched for this analysis was `master` at **`d95ce9d2ad84d6c4e6a769d1c609716ebc065923`**. The [Racer report](https://github.com/andyzhangx/demo/blob/d95ce9d2ad84d6c4e6a769d1c609716ebc065923/llm/distributed-cache/racer-test-result.md) values below are sections 31, 29, and 34 respectively.
+The latest reference fetched at the 11:28 recheck was `master` at **`b29611e126565e4e4d01ebda2a11fa4302964527`**. The [Racer report](https://github.com/andyzhangx/demo/blob/b29611e126565e4e4d01ebda2a11fa4302964527/llm/distributed-cache/racer-test-result.md) was unchanged from the previous inspection; values below are sections 31, 29, and 34 respectively.
 
 All rates use the same **56.872680463 GiB** complete-file denominator.
 
-| Scenario | Streaming | **Throughput** | Full model loading | DACS warm elapsed / reference |
+| Scenario | Streaming | **Throughput** | Full model loading | Current warm B elapsed / reference |
 |---|---:|---:|---:|---:|
-| **DACS warm: same-node NVMe-backed cache** | **87.89 s** | **0.647089 GiB/s** | **94.425638 s** | — |
-| DACS cold: Blob-dominant + full cache fill | 116.75 s | 0.487132 GiB/s | 123.309685 s | **0.753×** |
-| Racer §31: local warm NVMe + memory | 18.78 s | 3.028364 GiB/s | 25.076916 s | **4.68×** |
-| Racer §29: mostly remote warm peer | 26.79 s | 2.122907 GiB/s | 33.026847 s | **3.28×** |
-| Racer §34: Blob origin-fill dominant | 40.70 s | 1.397363 GiB/s | 47.805247 s | **2.16×** |
+| **DACS warm B (current): same-node NVMe-backed cache** | **89.62 s** | **0.634598 GiB/s** | **95.914332 s** | — |
+| DACS warm A: same-node NVMe-backed cache | 87.89 s | 0.647089 GiB/s | 94.425638 s | **1.020×** |
+| DACS cold: Blob-dominant + full cache fill | 116.75 s | 0.487132 GiB/s | 123.309685 s | **0.768×** |
+| Racer §31: local warm NVMe + memory | 18.78 s | 3.028364 GiB/s | 25.076916 s | **4.77×** |
+| Racer §29: mostly remote warm peer | 26.79 s | 2.122907 GiB/s | 33.026847 s | **3.35×** |
+| Racer §34: Blob origin-fill dominant | 40.70 s | 1.397363 GiB/s | 47.805247 s | **2.20×** |
 
 These are **historical observations, not a controlled product benchmark**. Racer's local-warm case includes memory hits, so it is not equivalent to every byte being read from NVMe. Its origin-fill case ended with resident/publication payload of about 90.06% of the model, whereas the DACS cold case filled an entire model-sized cache. Provider implementations, images, resource limits, contention, and timing differ.
 
 ## 6. Why is warm-cache throughput still limited?
 
-### 6.1 The current warm run is not bottlenecked by a new full-model upload
+The detailed counter differences in sections 6.2–6.3 describe **warm A**, not a new measurement of warm B. Warm B's separately captured deltas are in section 4.4 above.
+
+### 6.1 Neither warm run requires a new full-model upload
 
 Unlike cold loading, **Upload count and payload did not increase**. The earlier fill-path hypothesis cannot simply be reused to explain this warm run. The relevant candidate is now the **same-node cache read/serve path**, including CPU/kernel work, RPC, filesystem/page cache, and disk reads.
 
@@ -239,15 +302,15 @@ A controlled follow-up should hold model, image, GPU node, and cache content fix
 
 ## 7. Startup boundaries
 
-| Phase | Cold startup | Warm startup |
-|---|---:|---:|
-| Weight streaming | 116.75 s | 87.89 s |
-| Complete model loading | 123.309685 s | 94.425638 s |
-| Subsequent engine initialization | 86.79 s | 85.57 s |
-| Model loading + engine initialization | 210.099685 s | 179.995638 s |
-| Existing automatic benchmark phase | Approximately 71 s | Approximately 70.7 s |
-| Main container start → Ready | 332 s | 301 s |
-| Pod creation → Ready | 343 s | 312 s |
+| Phase | Cold startup | Warm A | Warm B (current) |
+|---|---:|---:|---:|
+| Weight streaming | 116.75 s | 87.89 s | 89.62 s |
+| Complete model loading | 123.309685 s | 94.425638 s | 95.914332 s |
+| Subsequent engine initialization | 86.79 s | 85.57 s | 85.25 s |
+| Model loading + engine initialization | 210.099685 s | 179.995638 s | 181.164332 s |
+| Existing automatic benchmark phase | Approximately 71 s | Approximately 70.7 s | Approximately 70.9 s |
+| Main container start → Ready | 332 s | 301 s | 301 s |
+| Pod creation → Ready | 343 s | 312 s | 313 s |
 
 Streaming is included in complete model loading; compilation is included in engine initialization. Do not add those nested timers twice. The existing automatic benchmark was workload startup behavior, not triggered by the inspection.
 
@@ -257,6 +320,6 @@ The inspections used existing Kubernetes objects/logs, runtime/process settings,
 
 No workload restart, new inference/benchmark, cache clear/prewarm, model-payload download, resource-limit change, or other cluster mutation was initiated. Runtime provider/source counters were inspected; the proprietary DACS implementation was not independently source-audited.
 
-**Bottom line:** with CacheServer available, cold Blob-origin loading plus cache fill achieved **0.487 GiB/s**; the later **100%-recorded-cache-hit**, same-node NVMe-backed load achieved **0.647 GiB/s**. The warm run avoided Blob payload reads and model-sized refill, but the constrained cache read service still appears to limit throughput. Physical NVMe reads are corroborated; the precise bottleneck requires controlled profiling.
+**Bottom line:** with CacheServer available, cold Blob-origin loading plus cache fill achieved **0.487 GiB/s**. Two distinct **100%-recorded-cache-hit**, same-node NVMe-backed startups achieved **0.647 GiB/s (warm A)** and **0.635 GiB/s (warm B, current)**. Both avoided Blob payload reads and model-sized refill, but the constrained cache read service still appears to limit throughput. Physical NVMe reads are corroborated; the precise bottleneck requires controlled profiling. The 11:28 recheck confirmed warm B's existing results, not another benchmark execution.
 
 Related documentation: [DACS setup](./dacs.md), [earlier DACS report](./dacs-test-result.md), [Racer results](./racer-test-result.md), and [A100/H100 memory analysis](./qwen3-coder-30b-a3b-a100-h100-memory-analysis.md).
