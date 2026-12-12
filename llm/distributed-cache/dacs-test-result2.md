@@ -323,3 +323,24 @@ No workload restart, new inference/benchmark, cache clear/prewarm, model-payload
 **Bottom line:** with CacheServer available, cold Blob-origin loading plus cache fill achieved **0.487 GiB/s**. Two distinct **100%-recorded-cache-hit**, same-node NVMe-backed startups achieved **0.647 GiB/s (warm A)** and **0.635 GiB/s (warm B, current)**. Both avoided Blob payload reads and model-sized refill, but the constrained cache read service still appears to limit throughput. Physical NVMe reads are corroborated; the precise bottleneck requires controlled profiling. The 11:28 recheck confirmed warm B's existing results, not another benchmark execution.
 
 Related documentation: [DACS setup](./dacs.md), [earlier DACS report](./dacs-test-result.md), [Racer results](./racer-test-result.md), and [A100/H100 memory analysis](./qwen3-coder-30b-a3b-a100-h100-memory-analysis.md).
+
+
+## 9. Follow-up: CacheServer CPU scaling (2026-12-12)
+
+The table below adds the subsequently authorized CPU-scaling experiments. Sections 1–8 above retain the historical inspection results and their read-only scope; that scope does not apply to these later experiments, which changed the CacheServer CPU limit and rolled the model workload to measure a fresh startup.
+
+All rows use the same **56.872680463 GiB** model. CPU values are CacheServer **limits**, not reserved cores; the CPU request remained **250m**. CacheServer memory remained **2 GiB**, with **8 workers**, the same image and GPU node, and persisted same-node NVMe-backed cache payload.
+
+| CacheServer CPU limit | Weight streaming | Streaming throughput | Complete model loading | Container start → Ready |
+|---|---:|---:|---:|---:|
+| 1 CPU (warm B) | 89.62 s | 0.635 GiB/s | 95.91 s | 301 s |
+| 4 CPU | 26.79 s | 2.123 GiB/s | 33.49 s | 231 s |
+| **8 CPU** | **22.82 s** | **2.492 GiB/s** | **29.24 s** | **231 s** |
+
+**8 versus 4 CPU:** streaming throughput improved **17.4%**, streaming time fell by **3.97 seconds (14.8%)**, and complete model loading fell by **4.25 seconds**. However, container-to-Ready time stayed at **231 seconds** in these observations; engine initialization and the workload's existing automatic startup benchmark still contributed substantially to startup time.
+
+In the 8-CPU run, all **7,538** recorded model reads were `RemoteCache`, with **0** `RemoteClient` reads. The measured server interval had **no new uploads** and **no CPU throttling**. Physical NVMe reads were corroborated; this is a same-node cache result, not cross-node peer throughput or a raw NVMe bandwidth measurement.
+
+These are single-run comparisons, not randomized repeated trials. CacheServer restarts retained model payload but did not guarantee identical page-cache state: measured backing-device reads were approximately **55.08 GiB at 4 CPU** and **53.14 GiB at 8 CPU**. Therefore, do not attribute the entire 17.4% gain precisely to CPU quota alone. The remaining bottleneck was not isolated by profiling.
+
+**Practical takeaway:** 8 CPU provided the fastest observed weight loading, with diminishing returns over 4 CPU and no observed improvement in overall Ready time. A 4-CPU limit is a reasonable balance if overall startup time and resource headroom matter more than the final approximately four seconds of weight loading. **The experiment ended with the 8-CPU limit retained**, not rolled back; both the model and CacheServer were Ready with zero container restarts.
