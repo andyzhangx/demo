@@ -10,10 +10,8 @@ This report includes only DACS startup observations in which the CacheServer was
 
 | DACS startup | CacheServer CPU limit / workers | Actual weight path | Streaming | **Logical throughput** | Full model loading |
 |---|---|---|---:|---:|---:|
-| **2026-12-13 02:19:03 — warm cache, latest** | **24 / 24** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads** | **20.47 s** | **2.778343 GiB/s** | **26.861070 s** |
-| 2026-12-12 07:48:49 — cold cache (historical) | 1 / 8 | Blob-dominant reads **plus full-model fill** into the same-node NVMe-backed CacheServer | 116.75 s | 0.487132 GiB/s | 123.309685 s |
-| 2026-12-12 08:56:47 — warm cache A (historical baseline) | 1 / 8 | All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads | 87.89 s | 0.647089 GiB/s | 94.425638 s |
-| 2026-12-12 09:43:57 — warm cache B (historical baseline) | 1 / 8 | All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads | 89.62 s | 0.634598 GiB/s | 95.914332 s |
+| 2026-12-12 07:48:49 — cold cache (historical) | 1 / 8 | Blob-dominant reads **plus full-model fill** into the same-node NVMe-backed CacheServer | 116.75 s | 0.49 GiB/s | 123.31 s |
+| **2026-12-13 02:19:03 — warm cache, latest** | **24 / 24** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads** | **20.47 s** | **2.78 GiB/s** | **26.86 s** |
 
 All listed startups read the same **61,066,575,656 bytes = 56.872680463 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. None used a cross-node cache peer. The latest 24/24 trial recorded **7,538 RemoteCache reads, 0 RemoteClient reads, and no new server uploads**. Its observed throughput was **4.38×** the historical 1-CPU warm B baseline; [section 9](#9-follow-up-cacheserver-cpu-scaling-2026-12-12) contains the CPU/worker scaling comparison and limitations.
 
