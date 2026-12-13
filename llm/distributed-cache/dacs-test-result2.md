@@ -6,16 +6,19 @@ This report includes only DACS startup observations in which the CacheServer was
 
 ## 1. Results at a glance
 
-**Warm-cache weight streaming reached 2.778343 GiB/s with a 24-CPU limit and 24 CacheServer workers**, reading the model in **20.47 seconds**. Complete model loading took **26.861070 seconds**; container start to Ready remained **231 seconds**. This is the latest same-node single-trial observation, not a guaranteed throughput or proof that 24/24 is optimal.
+**Same-node warm-cache streaming reached 2.78 GiB/s**, while **cross-node warm-cache streaming reached 2.21 GiB/s**, both using the same CacheServer configured with a **24-CPU limit and 24 workers**. The same-node load took **20.47 seconds** to stream and **26.86 seconds** for complete model loading; the cross-node load took **25.73 seconds** and **32.11 seconds**, respectively. These are separate single-startup observations, not guaranteed throughput or proof that 24/24 is optimal.
 
 | DACS startup | CacheServer CPU limit / workers | Actual weight path | Streaming | **Logical throughput** | Full model loading |
 |---|---|---|---:|---:|---:|
 | 2026-12-12 07:48:49 — cold cache (historical) | 1 / 8 | Blob-dominant reads **plus full-model fill** into the same-node NVMe-backed CacheServer | 116.75 s | 0.49 GiB/s | 123.31 s |
-| **2026-12-13 02:19:03 — warm cache, latest** | **24 / 24** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads** | **20.47 s** | **2.78 GiB/s** | **26.86 s** |
+| **2026-12-13 02:19:03 — same-node warm cache (886pj)** | **24 / 24** | **All recorded reads from the same-node NVMe-backed CacheServer; no Blob payload reads** | **20.47 s** | **2.78 GiB/s** | **26.86 s** |
+| **2026-12-13 02:37:06 — cross-node warm cache (bfbvx)** | **24 / 24** | **All recorded reads from a peer CacheServer on another node, backed by warm NVMe; no Blob payload reads** | **25.73 s** | **2.21 GiB/s** | **32.11 s** |
 
-All listed startups read the same **61,066,575,656 bytes = 56.872680463 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. Neither startup in this summary table used a cross-node cache peer. A later, separate Pod used the same CacheServer from another node; see [section 10](#10-cross-node-warm-cache-bfbvx-startup-2026-12-13). The latest 24/24 trial recorded **7,538 RemoteCache reads, 0 RemoteClient reads, and no new server uploads**. Its observed throughput was **4.38×** the historical 1-CPU warm B baseline; [section 9](#9-follow-up-cacheserver-cpu-scaling-2026-12-12) contains the CPU/worker scaling comparison and limitations.
+All listed startups read the same **61,066,575,656 bytes = 56.87 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The cold and same-node warm rows use `886pj`; the cross-node warm row uses the separate `bfbvx` Pod. Each warm startup recorded **7,538 RemoteCache reads and 0 RemoteClient reads**. `RemoteCache` alone does not identify locality: `886pj` is colocated with the CacheServer, whereas `bfbvx` connects to that server from another node.
 
-The earlier approximately 0.635–0.647 GiB/s warm results below are **1-CPU / 8-worker baselines**, not the latest tuned result. The inspections at 09:56 and 11:28 on December 12 examined the same warm B startup, not independent repetitions. Sections 3–8 retain that historical evidence; the 24/24 result comes from a subsequently authorized configuration change and one model rolling restart.
+The same-node result was **4.38×** the historical 1-CPU warm B baseline; [section 9](#9-follow-up-cacheserver-cpu-scaling-2026-12-12) contains the CPU/worker comparison. Cross-node streaming took **5.26 seconds longer** than same-node streaming (**20.44% lower throughput**) and was **1.06 seconds shorter** than Racer's historical peer-dominant observation (**4.12% higher throughput**). These are not controlled comparisons or isolated network-overhead measurements; see [section 10](#10-cross-node-warm-cache-bfbvx-startup-2026-12-13) for source evidence, Racer comparisons, and shared-counter limitations.
+
+The earlier approximately 0.635–0.647 GiB/s warm results below are **1-CPU / 8-worker baselines**, not the latest tuned result. The inspections at 09:56 and 11:28 on December 12 examined the same warm B startup, not independent repetitions. Sections 3–8 retain that historical evidence; the same-node 24/24 result comes from a subsequently authorized configuration change and one model rolling restart. The later bfbvx startup was inspected read-only; this analysis did not initiate its load.
 
 ### 1.1 Configuration used for the 2.778 GiB/s result
 
