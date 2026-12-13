@@ -1,6 +1,6 @@
 # DACS + RunAI Streamer: Qwen3 30B cold-fill versus warm NVMe-cache throughput
 
-**Latest inspected startup:** `f9jbs`, created **2026-12-13 07:58:56 UTC**, reused a **warm NVMe-backed CacheServer on another node**: **27.91 s / 2.04 GiB/s** streaming, **34.30 s** complete model loading, with **7,538 RemoteCache reads and 0 RemoteClient reads**. See [section 13](#13-cross-node-warm-cache-f9jbs-startup-2026-12-13). The earlier `fbzgx` startup was Blob-dominant cold fill into this same CacheServer instance; see [section 11](#11-cross-node-cold-fill-fbzgx-startup-2026-12-13). All startup timestamps in the summary table are **Pod creation times**, not weight-streaming start times.
+**Latest inspected startup:** `p8ldp`, created **2026-12-13 09:04:15 UTC**, performed **Blob-dominant cold fill into a new same-node NVMe-backed CacheServer**: **43.05 s / 1.32 GiB/s** streaming, **49.60 s** complete model loading. Final counters were **7,289 RemoteClient reads and 249 RemoteCache reads**. This is not another peer warm-cache run: the server instance and node changed, and the cache was empty before loading. See [section 14](#14-same-node-cold-fill-p8ldp-startup-2026-12-13). All startup timestamps in the summary table are **Pod creation times**, not weight-streaming start times.
 
 **Latest same-node warm-cache trial:** 2026-12-13, Pod created at **02:19:03 UTC**, with **24 CPU limit / 24 workers**. Historical cold and 1-CPU warm startups: 2026-12-12 at 07:48:49, 08:56:47, and 09:43:57 UTC; their latest read-only recheck was at 11:28 UTC that day.
 
@@ -18,14 +18,17 @@ This report includes only DACS startup observations in which the CacheServer was
 | **2026-12-13 03:30:17 — cross-node cold fill (fbzgx)** | **24 / 24** | **Blob-dominant reads plus full-model fill into a cold NVMe-backed CacheServer on another node; a small number of cache hits** | **43.49 s** | **1.31 GiB/s** | **49.84 s** |
 | **2026-12-13 05:28:54 — cross-node warm cache (xxskz)** | **24 / 24** | **All recorded reads from a peer CacheServer on another node, backed by already-warm NVMe; no Blob payload reads** | **28.53 s** | **1.99 GiB/s** | **34.93 s** |
 | **2026-12-13 07:58:56 — cross-node warm cache (f9jbs)** | **24 / 24** | **All recorded reads from a peer CacheServer on another node, reusing the same warm NVMe-backed instance as xxskz; no Blob payload reads** | **27.91 s** | **2.04 GiB/s** | **34.30 s** |
+| **2026-12-13 09:04:15 — same-node cold fill (p8ldp)** | **24 / 24** | **Blob-dominant reads plus full-model fill into a new, initially empty same-node NVMe-backed CacheServer; a small number of cache hits** | **43.05 s** | **1.32 GiB/s** | **49.60 s** |
 
-All listed startups read the same **61,066,575,656 bytes = 56.87 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The historical cold and same-node warm rows use `886pj`; the cross-node warm rows use `bfbvx`, `xxskz`, and `f9jbs`, and the cross-node cold-fill row uses `fbzgx`. Each warm startup recorded **7,538 RemoteCache reads and 0 RemoteClient reads**. `RemoteCache` alone does not identify locality: `886pj` is colocated with its CacheServer, whereas `bfbvx`, `xxskz`, and `f9jbs` connect to their respective servers from other nodes.
+All listed startups read the same **61,066,575,656 bytes = 56.87 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The historical cold and same-node warm rows use `886pj`; the cross-node warm rows use `bfbvx`, `xxskz`, and `f9jbs`, and the later cold-fill rows use `fbzgx` (cross-node) and `p8ldp` (same-node). Each warm startup recorded **7,538 RemoteCache reads and 0 RemoteClient reads**. `RemoteCache` alone does not identify locality: `886pj` is colocated with its CacheServer, whereas `bfbvx`, `xxskz`, and `f9jbs` connect to their respective servers from other nodes.
 
 The same-node result was **4.38×** the historical 1-CPU warm B baseline; [section 9](#9-follow-up-cacheserver-cpu-scaling-2026-12-12) contains the CPU/worker comparison. The earlier **bfbvx** cross-node streaming took **5.26 seconds longer** than same-node streaming (**20.44% lower throughput**) and was **1.06 seconds shorter** than Racer's historical peer-dominant observation (**4.12% higher throughput**). These are not controlled comparisons or isolated network-overhead measurements; see [section 10](#10-cross-node-warm-cache-bfbvx-startup-2026-12-13) for source evidence, Racer comparisons, and shared-counter limitations.
 
 For `fbzgx`, **7,297 / 7,538 reads used the Blob provider**, while **241 used CacheServer**; these are request counts, not byte shares. At the same 24/24 setting, bfbvx had **69.02% higher logical throughput** than fbzgx, but the former was warm reuse and the latter was cold fill. The cache serving fbzgx ran on the node that had hosted the **bfbvx model**, not the node that had served **bfbvx’s warm cache**. A model having loaded on a node does not establish a populated CacheServer cache on that node.
 
-The earlier approximately 0.635–0.647 GiB/s warm results below are **1-CPU / 8-worker baselines**, not the latest tuned result. The inspections at 09:56 and 11:28 on December 12 examined the same warm B startup, not independent repetitions. Sections 3–8 retain that historical evidence; the same-node 24/24 result comes from a subsequently authorized configuration change and one model rolling restart. The later bfbvx, fbzgx, xxskz, and f9jbs startups were inspected read-only; these analyses did not initiate their loads. The latest f9jbs peer result took **1.12 seconds longer** than Racer's peer observation (**4.18% more streaming time / 4.01% lower throughput**), and **0.62 seconds less** than xxskz (**2.17% less streaming time / 2.22% higher throughput**). Full evidence and comparison limits are in [section 13](#13-cross-node-warm-cache-f9jbs-startup-2026-12-13); the prior xxskz analysis remains in [section 12](#12-cross-node-warm-cache-xxskz-startup-2026-12-13).
+For **p8ldp**, **7,289 / 7,538 reads used Blob (96.70% by request count)** and **249 used CacheServer (3.30%)**. The new same-node server started with an empty cache and received **61,066,575,656 bytes** of cache uploads. Its **43.05 s** streaming result is close to fbzgx's **43.49 s** cold fill, rather than the **27.91 s** f9jbs peer warm-cache result. Compared with Racer's origin-fill observation, p8ldp took **2.35 s longer / 5.77% more time / 5.46% lower throughput**. Cold fill and warm reuse are different conditions; this is not evidence of a same-condition peer regression. See [section 14](#14-same-node-cold-fill-p8ldp-startup-2026-12-13).
+
+The earlier approximately 0.635–0.647 GiB/s warm results below are **1-CPU / 8-worker baselines**, not the latest tuned result. The inspections at 09:56 and 11:28 on December 12 examined the same warm B startup, not independent repetitions. Sections 3–8 retain that historical evidence; the same-node 24/24 result comes from a subsequently authorized configuration change and one model rolling restart. The later bfbvx, fbzgx, xxskz, f9jbs, and p8ldp startups were inspected read-only; these analyses did not initiate their loads. The latest f9jbs peer result took **1.12 seconds longer** than Racer's peer observation (**4.18% more streaming time / 4.01% lower throughput**), and **0.62 seconds less** than xxskz (**2.17% less streaming time / 2.22% higher throughput**). Full evidence and comparison limits are in [section 13](#13-cross-node-warm-cache-f9jbs-startup-2026-12-13); the prior xxskz analysis remains in [section 12](#12-cross-node-warm-cache-xxskz-startup-2026-12-13).
 
 ### 1.1 Configuration used for the 2.778 GiB/s result
 
@@ -81,7 +84,7 @@ The 24/24 trial had **zero CPU throttling and zero OOM events** in the measured 
 | Load format / DACS chunk size | `runai_streamer` / 8 MiB |
 | GPU memory utilization / effective max sequence length | 0.92 / 4096 |
 | Model container resources | One GPU; no explicit CPU or memory limit |
-| CacheServer topology | One replica; colocated for historical/886pj runs, on a different node for bfbvx, fbzgx, xxskz, and f9jbs (sections 10–13) |
+| CacheServer topology | One replica; colocated for historical/886pj runs and p8ldp cold fill; on a different node for bfbvx, fbzgx, xxskz, and f9jbs (sections 10–14) |
 | CacheServer resources | **Latest: 24 CPU limit / 2 GiB memory / 24 workers**; historical cold/warm A/B: **1 CPU / 2 GiB / 8 workers** |
 | Cache capacity / backing | 100 GiB / real NVMe-backed hostPath |
 | `OMP_NUM_THREADS` / `OMP_WAIT_POLICY` | Unset in the inspected main and EngineCore processes |
@@ -790,3 +793,114 @@ The f9jbs client's `cache_client_download_cache_hits=7554` is consistent with th
 At inspection, CacheServer had **0 OOM kills** and **0 cumulative CPU-throttling events**, but cgroup `memory.events` reported **`max=380160`**. Thus memory-limit pressure/reclaim cannot be excluded merely because no OOM occurred. There was no load-aligned CPU, memory, physical NVMe or NIC profile for this historical startup, so these measurements do not identify a unique bottleneck or the physical-disk/page-cache split. **2.04 GiB/s is logical model throughput, not raw hardware bandwidth.**
 
 Before/after checks verified unchanged model/cache Pod UIDs, specifications, container IDs, image IDs and running states; main, LMCache sidecar and cache containers were Ready with zero restarts. This investigation/publication did **not** modify the cluster, restart Pods, clear/prewarm cache, download weight payload, or initiate inference/benchmarks. Only read-only logs, runtime/mount inspection, metrics and shard HEAD metadata were collected. Credentials and raw private evidence are not published.
+
+
+## 14. Same-node cold fill: p8ldp startup (2026-12-13)
+
+**`qwen3-coder-30b-a3b-instruct-p8ldp-0` streamed the weights in 43.05 seconds at 1.32 GiB/s, with complete model loading in 49.60 seconds.** Unlike f9jbs and xxskz, this was **Blob-dominant cold fill into a new, initially empty NVMe-backed CacheServer on the same node**, not peer warm-cache reuse or same-node warm NVMe reads. The existing startup was inspected read-only; final identity/state verification completed at **09:13:24 UTC** on December 13.
+
+### 14.1 Timing and byte denominator
+
+| Metric | Observed value |
+|---|---:|
+| Pod creation | **09:04:15 UTC** |
+| Main-container start | **09:05:51 UTC** |
+| Streaming completed | **09:07:21.084 UTC** |
+| Complete model loading finished | **09:07:23.029 UTC** |
+| Ready | **09:10:07 UTC** |
+| RunAI weight streaming | **43.05 s** |
+| Logical streaming throughput | **1.321084 GiB/s** |
+| Complete model loading | **49.597793 s** |
+| Effective rate over complete model loading | **1.146678 GiB/s** |
+| Engine initialization: profile / KV cache / warmup | **84.45 s**, including **33.92 s** compilation |
+| Existing startup's automatic benchmark | **70.7 s** |
+| Main-container start → Ready | **256 s** |
+| Pod creation → Ready | **352 s** |
+
+The denominator is **61,066,575,656 bytes = 56.872680463 GiB**, independently checked using 16 safetensors-shard HEAD responses and the target's final requested/serviced counters. The log's `56.93 GiB memory` is model memory usage, not file size. Streaming is already included in complete model loading, and compilation is already included in engine initialization; do not add nested timers twice. The Ready interval includes startup waits and the pre-existing benchmark, not just downloads.
+
+```text
+09:07:21.084Z [RunAI Streamer]
+  Overall time to stream 56.9 GiB of all files to cpu: 43.05s, 1.3 GiB/s
+
+09:07:21.297Z (EngineCore pid=211), final counters:
+  ReadChunk: ChunkSize=8388608 Total=7538
+    PrefetchCache=0 RemoteCache=249 RemoteClient=7289
+    ZeroCopy=0 SubChunk=361
+  ReadFile requested: TotalReads=7538 TotalBytes=61066575656
+  ReadFile serviced:  TotalReads=7538 TotalBytes=61066575656
+
+09:07:23.029Z
+  Model loading took 56.93 GiB memory and 49.597793 seconds
+```
+
+Of the **7,538** final read requests, **7,289 used the Blob-backed RemoteClient (96.70%)** and **249 used RemoteCache (3.30%)**. These are **request-count shares, not byte shares**. `SubChunk` overlaps the source classification. The small number of hits is consistent with reuse of chunks filled during this load, but no per-chunk trace was captured to prove the cause of each hit. It does not establish pre-existing warmth. Classification uses the completed final counters, not concurrent intermediate snapshots that can be momentarily inconsistent.
+
+### 14.2 New same-node server and verified empty-to-full NVMe cache
+
+| Role | Verified node | Pod UID |
+|---|---|---|
+| p8ldp model | `aks-ws9798b5d89-80142122-vmss000000` | `f378b443-19ba-44cc-a26b-0c2e740d289f` |
+| New `cache-sample-0` | `aks-ws9798b5d89-80142122-vmss000000` | `03bd0c6c-4a0c-4461-8aab-71697cb28b57` |
+
+The previous f9jbs/xxskz CacheServer UID was `35a7aadc-5111-4e30-9a9b-b474465cb9f3`, on `aks-ws523032d20-21535263-vmss000000`. **Both the server instance and its node changed.** Reusing the same service/Pod name does not preserve a previous node's hostPath cache.
+
+Discovery configuration and both discovery/cache-service EndpointSlices identify the sole Ready CacheServer on the **same** node as p8ldp. EngineCore had `libStorageDirect.so` loaded. Actual storage inspection verified `/var/lib/ssd/cacheserver` mounted from **`/dev/nvme0n1[/ssd0]`, ext4**, with device model **Microsoft NVMe Direct Disk**.
+
+```text
+Blob Storage → model's RunAI + DACS client
+                   ├── consume weight payload
+                   └── populate same-node CacheServer → NVMe-backed cache
+                               └── a small number of cache-hit reads
+```
+
+The NVMe device exists, but it was the **fill destination**, not a pre-populated warm source for this startup:
+
+| UTC time | Server evidence |
+|---|---|
+| **09:04:09** | No snapshot found; explicit log: `will start with empty cache` |
+| **09:05:09 / 09:06:09** | **CacheSize: 0**, before streaming began around 09:06:38 |
+| **09:07:09** | **44,052,138,000 bytes** cached during loading |
+| **09:08:09** | **61,066,575,656 bytes**, complete-model-sized cache |
+| **09:09:09** | Snapshot saved with **7,300 entries** |
+
+At inspection, the payload directory contained **7,284 files / 61,066,575,656 bytes**, with modification times spanning **09:06:38.345–09:07:21.099 UTC**, matching the loading interval. The new server's cumulative metrics reported:
+
+| Metric | Value |
+|---|---:|
+| Cache uploads | **7,300 requests / 61,066,575,656 bytes** |
+| Cache downloads | **249 requests / 1,399,042,984 request-size bytes** |
+
+The empty-before-load timeline, uploads equal to the model size, file timestamps, and final source counters corroborate **Blob download plus full-model cache fill**. Server request-size sums are not physical NIC traffic or an exact Blob byte split. The snapshot log is not a crash-recovery/durability test. A complete-looking cache after loading does not make this a warm-cache measurement; a future load can reuse it only if the serving instance/storage and data remain available.
+
+### 14.3 Configuration and appropriate comparison category
+
+The inspected hardware/runtime remained **A100 80GB PCIe / Standard_NC24ads_A100_v4**, **vLLM 0.34.0**, **PyTorch 2.14.0+cu130**, **RunAI core/Azure 0.17.1**, and **LMCache 0.5.9+kaito.2**. LMCache handles inference KV cache; these model-weight reads use RunAI + DACS.
+
+CacheServer retained **24 CPU limit / 24 workers / 2 GiB memory / 100 GiB capacity**, with **250m CPU / 100Mi memory requests** and `CACHESERVER_USE_ZEROCOPY=0`. Effective client chunks were **8 MiB**, with internal DACS `maxChunkConcurrency=84`. CPU limit is not a reservation. The material observed changes were **cache placement, server identity and initial cache state**, not a tuning change performed by this inspection.
+
+The Racer report was fetched again at analysis-time master **`3c671ae64a4f3c3777990b571f8c262f90d70c82`**; its contents were unchanged from the prior analysis. All rates below use the same logical file-byte denominator.
+
+| Observation | Streaming | Logical throughput | Complete model loading |
+|---|---:|---:|---:|
+| **DACS p8ldp: same-node Blob-dominant cold fill** | **43.05 s** | **1.32 GiB/s** | **49.60 s** |
+| DACS fbzgx: cross-node Blob-dominant cold fill | 43.49 s | 1.31 GiB/s | 49.84 s |
+| DACS f9jbs: peer warm-cache reuse | 27.91 s | 2.04 GiB/s | 34.30 s |
+| DACS 886pj: same-node warm NVMe-backed cache, 24/24 | 20.47 s | 2.78 GiB/s | 26.86 s |
+| [Racer section 34: Blob-origin-fill dominant](https://github.com/andyzhangx/demo/blob/3c671ae64a4f3c3777990b571f8c262f90d70c82/llm/distributed-cache/racer-test-result.md#L2843-L2974) | 40.70 s | 1.40 GiB/s | 47.81 s |
+| [Racer section 29: peer-dominant warm cache](https://github.com/andyzhangx/demo/blob/3c671ae64a4f3c3777990b571f8c262f90d70c82/llm/distributed-cache/racer-test-result.md#L2410-L2521) | 26.79 s | 2.12 GiB/s | 33.03 s |
+| [Racer section 31: same-node raw NVMe + memory warm cache](https://github.com/andyzhangx/demo/blob/3c671ae64a4f3c3777990b571f8c262f90d70c82/llm/distributed-cache/racer-test-result.md#L2578-L2664) | 18.78 s | 3.03 GiB/s | 25.08 s |
+
+- **Closest Racer category — origin fill:** p8ldp streaming was **2.35 s longer / 5.77% more time / 5.46% lower throughput**; complete loading was **1.79 s longer**. Racer section 34 includes cache fill and is **not pure Blob-direct loading**.
+- **Versus DACS fbzgx cold fill:** streaming was **0.44 s shorter / 1.01% less time**; performance is close, but placement differs, so this does not isolate the cost of cross-node cache writes.
+- **Versus f9jbs peer warm cache:** streaming was **15.14 s longer / 54.25% more time / 35.17% lower throughput**. The observed path changed from warm reuse to Blob reads plus cold-cache writes. This is **not a same-condition peer regression**.
+
+Racer uses a different raw-device/provider implementation from DACS's ext4-backed CacheServer; chunk/concurrency and software settings are not all identical. These are non-controlled single startups, not proof of an intrinsic product advantage or a reproducible gap.
+
+### 14.4 Verification scope and bottleneck limits
+
+Before/after checks verified unchanged model/cache Pod UIDs, specifications, container IDs, image IDs and running states during this inspection; main, LMCache sidecar and cache containers were Ready with zero restarts. This does not imply the cache was the same instance as in prior sections.
+
+At inspection, CacheServer's cumulative device counters showed **371,802,112 read bytes / 61,068,111,872 written bytes**, consistent with a write-dominant fill, but these are not strictly load-aligned physical I/O measurements. Do not divide them by the streaming timer and call the result NVMe bandwidth. There were **0 cumulative CPU-throttling events and 0 OOM kills**, but `memory.events max=581053`, so memory-limit pressure/reclaim cannot be excluded. Without synchronous disk/NIC/CPU/memory profiling, the remaining performance gap and physical-disk/page-cache contribution cannot be isolated. **1.32 GiB/s is logical model throughput, not raw hardware bandwidth.**
+
+This investigation/publication did **not** change cluster configuration, restart Pods, clear/prewarm cache, download weight payload, or initiate inference/benchmarks. Only read-only logs, runtime/mount inspection, metrics and shard HEAD metadata were collected. Credentials and raw private evidence are not published.
