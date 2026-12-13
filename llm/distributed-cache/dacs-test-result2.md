@@ -327,27 +327,32 @@ Related documentation: [DACS setup](./dacs.md), [earlier DACS report](./dacs-tes
 
 ## 9. Follow-up: CacheServer CPU scaling (2026-12-12)
 
-Updated on **2026-12-13** with the **16 CPU / 16 workers** trial.
+Updated on **2026-12-13** with the **16/16 and 32/32 CPU-limit / worker** trials.
 
-The table below adds the subsequently authorized CPU/worker-scaling experiments. Sections 1–8 above retain the historical inspection results and their read-only scope; that scope does not apply to these later experiments, which changed the CacheServer CPU limit (and workers for the latest trial) and rolled the model workload to measure a fresh startup.
+The table below adds the subsequently authorized CPU/worker-scaling experiments. Sections 1–8 above retain the historical inspection results and their read-only scope; that scope does not apply to these later experiments, which changed the CacheServer CPU limit (and workers for the 16/16 and 32/32 trials) and rolled the model workload to measure a fresh startup.
 
-All rows use the same **56.872680463 GiB** model. CPU values are CacheServer **limits**, not reserved cores; the CPU request remained **250m**. CacheServer memory remained **2 GiB**, with the same image and GPU node, and persisted same-node NVMe-backed cache payload. The first three rows used **8 workers**; the latest trial used **16 workers**.
+All rows use the same **56.872680463 GiB** model. CPU values are CacheServer **limits**, not reserved cores; the CPU request remained **250m**. CacheServer memory remained **2 GiB**, with the same image and GPU node, and persisted same-node NVMe-backed cache payload. The first three rows used **8 workers**; the subsequent trials used **16** and **32 workers**, respectively.
 
 | CacheServer CPU limit / workers | Weight streaming | Streaming throughput | Complete model loading | Container start → Ready |
 |---|---:|---:|---:|---:|
 | 1 / 8 (warm B) | 89.62 s | 0.635 GiB/s | 95.91 s | 301 s |
 | 4 / 8 | 26.79 s | 2.123 GiB/s | 33.49 s | 231 s |
 | 8 / 8 | 22.82 s | 2.492 GiB/s | 29.24 s | 231 s |
-| **16 / 16** | **21.08 s** | **2.698 GiB/s** | **27.49 s** | **231 s** |
+| 16 / 16 | 21.08 s | 2.698 GiB/s | 27.49 s | 231 s |
+| **32 / 32 (24-vCPU node)** | **20.77 s** | **2.738 GiB/s** | **27.30 s** | **231 s** |
 
 **8 versus 4 CPU (both 8 workers):** streaming throughput improved **17.4%**, streaming time fell by **3.97 seconds (14.8%)**, and complete model loading fell by **4.25 seconds**.
 
-**16 CPU / 16 workers versus 8 CPU / 8 workers:** streaming throughput improved **8.25%**, streaming time fell by **1.74 seconds (7.62%)**, and complete model loading fell by **1.75 seconds**. Container-to-Ready time stayed at **231 seconds** across the 4/8, 8/8, and 16/16 observations; engine initialization and the workload's existing automatic startup benchmark still contributed substantially to startup time.
+**16 CPU / 16 workers versus 8 CPU / 8 workers:** streaming throughput improved **8.25%**, streaming time fell by **1.74 seconds (7.62%)**, and complete model loading fell by **1.75 seconds**. Container-to-Ready time stayed at **231 seconds** across the 4/8, 8/8, 16/16, and 32/32 observations; engine initialization and the workload's existing automatic startup benchmark still contributed substantially to startup time.
 
-In both the 8/8 and 16/16 runs, all **7,538** recorded model reads were `RemoteCache`, with **0** `RemoteClient` reads. Each measured server interval had **no new uploads** and **no CPU throttling**. Thus, the latest gain must not be described as removing a CPU-quota bottleneck present at 8/8. Physical NVMe reads were corroborated; these are same-node cache results, not cross-node peer throughput or raw NVMe bandwidth measurements.
+**32 CPU / 32 workers versus 16 CPU / 16 workers:** observed streaming throughput increased by **1.49%**, streaming time fell by **0.31 seconds**, and complete model loading fell by **0.19 seconds**. A difference this small in single trials does not establish a stable performance benefit.
 
-For the 16/16 trial, the Cache CR's `cpuLimit` and `serverThreads` fields were changed, and the effective CPU quota and running thread pool were verified as **16**. The persisted cache retained **7,284 files / 61,066,575,656 bytes**. Only one model rolling restart was initiated, with no cache clear/prewarm or additional manual inference/benchmark.
+**Node-capacity limitation:** the node has **24 vCPU capacity / 23.66 allocatable CPU**. The 32-CPU limit was admitted and the effective quota and 32-worker thread pool were verified, but this is **not a test on a 32-core node**. CPU requests, node SKU, and scheduling were unchanged; no new resources were created. The configured limit does not provide 32 available cores, and the capacity limitation alone does not prove node CPU saturation.
 
-These are single-run comparisons, not randomized repeated trials. CacheServer restarts retained model payload but did not guarantee identical page-cache state: measured backing-device reads were approximately **55.08 GiB at 4/8**, **53.14 GiB at 8/8**, and **49.24 GiB at 16/16**. The latest trial changed CPU and workers simultaneously, so it cannot isolate either parameter's contribution. Neither gain can be precisely attributed to CPU quota alone, and the remaining bottleneck was not isolated by profiling.
+In the 8/8, 16/16, and 32/32 runs, all **7,538** recorded model reads were `RemoteCache`, with **0** `RemoteClient` reads. Each measured server interval had **no new uploads** and **no CPU throttling**. Thus, the later gains must not be described as removing a CPU-quota bottleneck present at 8/8 or 16/16. Physical NVMe reads were corroborated; these are same-node cache results, not cross-node peer throughput or raw NVMe bandwidth measurements.
 
-**Practical takeaway:** 16 CPU / 16 workers provided the fastest observed weight loading, but saved only another **1.74 seconds** over 8/8, with no observed improvement in overall Ready time. Returns continue to diminish; a 4-CPU / 8-worker configuration remains a reasonable balance if overall startup time and resource headroom matter more than the final few seconds of weight loading. **The latest experiment ended with the 16-CPU limit and 16 workers retained**, not rolled back; both the model and CacheServer were Ready with zero container restarts.
+For each of the 16/16 and 32/32 trials, the Cache CR's `cpuLimit` and `serverThreads` fields were changed, and the effective CPU quota and running thread pool were verified. The persisted cache retained **7,284 files / 61,066,575,656 bytes**. Only one model rolling restart was initiated per trial, with no cache clear/prewarm or additional manual inference/benchmark. The 32/32 measurement recorded **no OOM events**.
+
+These are single-run comparisons, not randomized repeated trials. CacheServer restarts retained model payload but did not guarantee identical page-cache state: measured backing-device reads were approximately **55.08 GiB at 4/8**, **53.14 GiB at 8/8**, **49.24 GiB at 16/16**, and **49.32 GiB at 32/32**. Similar physical-read volumes in the latest two trials do not establish identical page-cache state. The 16/16 and 32/32 trials changed CPU and workers simultaneously, so they cannot isolate either parameter's contribution. The gains cannot be precisely attributed to CPU quota alone, and the remaining bottleneck was not isolated by profiling.
+
+**Practical takeaway:** 32 CPU / 32 workers provided the fastest single observed weight load, but saved only **0.31 seconds** over 16/16, with no observed improvement in overall Ready time. Performance has effectively plateaued in these observations; the 1.49% difference is not evidence of a robust scaling benefit. A 4-CPU / 8-worker configuration remains a reasonable balance if overall startup time and resource headroom matter more than the final few seconds of weight loading. **The latest experiment ended with the 32-CPU limit and 32 workers retained**, not rolled back; both the model and CacheServer were Ready with zero container restarts.
