@@ -1,14 +1,14 @@
 # DACS + RunAI Streamer: Qwen3 30B cold-fill versus warm NVMe-cache throughput
 
-**Latest inspected startup:** `xgllf`, created **2026-12-14 08:24:46 UTC**, performed **Blob-dominant cold fill into a same-node NVMe-backed DACS cache**: **43.76 s / 1.30 GiB/s** streaming and **50.23 s** complete model loading, with **7,291 RemoteClient reads and 247 RemoteCache reads**. The cache was empty before loading and held the full model afterward; this was not a local warm hit or a cross-node peer load. See [section 20](#20-same-node-cold-fill-xgllf-startup-2026-12-14). Earlier observations remain separate below. All startup timestamps in the summary table are **Pod creation times**, not weight-streaming start times.
+**Latest inspected startup:** replacement `xgllf`, created **2026-12-14 12:14:39 UTC**, reused the retained **same-node NVMe-backed DACS warm cache**: **25.01 s / 2.273998 GiB/s** streaming and **38.339696 s** complete model loading, with **7,538 RemoteCache reads and 0 RemoteClient reads**. No new cache uploads were recorded in the compared interval. See [section 21](#21-same-node-warm-cache-xgllf-replacement-startup-2026-12-14), including verified runtime versions: **vLLM 0.34.0 / RunAI core and Azure 0.17.1 / Python 3.12.16**.
 
-**Latest same-node warm-cache observation:** 2026-12-13, replacement `clbjk` created at **14:11:06 UTC**, with **24 CPU limit / 24 workers**. The earlier **02:19:03** `886pj` CPU-tuning trial remains the fastest recorded same-node observation here, at **2.78 GiB/s**; it is not the latest startup. Historical cold and 1-CPU warm startups: 2026-12-12 at 07:48:49, 08:56:47, and 09:43:57 UTC; their latest read-only recheck was at 11:28 UTC that day.
+**Earlier same-name cold startup:** `xgllf` created **2026-12-14 08:24:46 UTC** was a **different Pod UID** and performed Blob-dominant cold fill: **43.76 s / 1.299650 GiB/s**, complete loading **50.234806 s**. It remains documented separately in [section 20](#20-same-node-cold-fill-xgllf-startup-2026-12-14). The retained cache was full before the new warm load. The earlier **2026-12-13 02:19:03 `886pj`** trial remains the fastest recorded same-node observation here at **2.78 GiB/s**, not the latest startup. All startup timestamps in the summary table are **Pod creation times**, not weight-streaming start times.
 
 This report includes only DACS startup observations in which the CacheServer was available. The earlier cache-unavailable observation and comparisons derived from it have been removed. Repeated inspections of one Pod instance are not counted as independent benchmark repetitions.
 
 ## 1. Results at a glance
 
-**Same-node warm-cache streaming reached 2.78 GiB/s** (`886pj`); replacement `p8ldp` measured **2.42 GiB/s** (**23.54 / 30.02 seconds** streaming / complete loading), the 13:17 replacement `clbjk` measured **2.14 GiB/s** (**26.58 / 33.30 seconds**), and the latest 14:11 replacement `clbjk` measured **2.26 GiB/s** (**25.11 / 31.60 seconds**). The four inspected **cross-node warm-cache** startups reached **2.21 GiB/s** (`bfbvx`), **1.99 GiB/s** (`xxskz`), **2.04 GiB/s** (`f9jbs`), and **2.05 GiB/s** (`2fvr9`), all with CacheServer configured for a **24-CPU limit and 24 workers**. The earlier 886pj same-node streaming/full loading took **20.47 / 26.86 seconds**; cross-node took **25.73 / 32.11 seconds**, **28.53 / 34.93 seconds**, **27.91 / 34.30 seconds**, and **27.76 / 33.99 seconds**, respectively. The cross-node startups used different model nodes; xxskz and f9jbs reused one CacheServer instance, bfbvx used an older instance, and 2fvr9 reused the later instance populated by clbjk. These are separate single-startup observations, not guaranteed throughput, a controlled regression test, or proof that 24/24 is optimal.
+**Same-node warm-cache streaming reached 2.78 GiB/s** (`886pj`); replacement `p8ldp` measured **2.42 GiB/s** (**23.54 / 30.02 seconds** streaming / complete loading), the 13:17 replacement `clbjk` measured **2.14 GiB/s** (**26.58 / 33.30 seconds**), and the 14:11 replacement `clbjk` measured **2.26 GiB/s** (**25.11 / 31.60 seconds**). The latest **2026-12-14 12:14 replacement `xgllf`** measured **2.273998 GiB/s** (**25.01 / 38.339696 seconds** streaming / complete loading), with all recorded weight reads from the retained same-node cache. The four inspected **cross-node warm-cache** startups reached **2.21 GiB/s** (`bfbvx`), **1.99 GiB/s** (`xxskz`), **2.04 GiB/s** (`f9jbs`), and **2.05 GiB/s** (`2fvr9`), all with CacheServer configured for a **24-CPU limit and 24 workers**. The earlier 886pj same-node streaming/full loading took **20.47 / 26.86 seconds**; cross-node took **25.73 / 32.11 seconds**, **28.53 / 34.93 seconds**, **27.91 / 34.30 seconds**, and **27.76 / 33.99 seconds**, respectively. The cross-node startups used different model nodes; xxskz and f9jbs reused one CacheServer instance, bfbvx used an older instance, and 2fvr9 reused the later instance populated by clbjk. These are separate single-startup observations, not guaranteed throughput, a controlled regression test, or proof that 24/24 is optimal.
 
 | DACS startup | CacheServer CPU limit / workers | Actual weight path | Streaming | **Logical throughput** | Full model loading |
 |---|---|---|---:|---:|---:|
@@ -25,8 +25,9 @@ This report includes only DACS startup observations in which the CacheServer was
 | **2026-12-13 13:46:53 — cross-node warm cache (2fvr9)** | **24 / 24** | **All recorded reads from the retained clbjk CacheServer on another node, backed by warm NVMe; no Blob payload reads or new cache uploads** | **27.76 s** | **2.05 GiB/s** | **33.99 s** |
 | **2026-12-13 14:11:06 — same-node warm cache (new replacement clbjk)** | **24 / 24** | **All recorded reads from the retained same-node NVMe-backed CacheServer; no Blob payload reads or new cache uploads** | **25.11 s** | **2.26 GiB/s** | **31.60 s** |
 | **2026-12-14 08:24:46 — same-node cold fill (xgllf)** | **24 / 24** | **Blob-dominant reads plus full-model fill into an initially empty same-node NVMe-backed CacheServer; limited cache hits, not a cross-node peer load** | **43.76 s** | **1.30 GiB/s** | **50.23 s** |
+| **2026-12-14 12:14:39 — same-node warm cache (replacement xgllf)** | **24 / 24** | **All recorded weight reads from the retained same-node NVMe-backed CacheServer; no recorded Blob payload fallback or new cache uploads** | **25.01 s** | **2.273998 GiB/s** | **38.339696 s** |
 
-All listed startups read the same **61,066,575,656 bytes = 56.87 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The historical cold and earlier same-node warm rows use `886pj`; the later same-node warm rows use replacement `p8ldp` and `clbjk` Pods with new UIDs; the cross-node warm rows use `bfbvx`, `xxskz`, `f9jbs`, and `2fvr9`, and the later cold-fill rows use `fbzgx` (cross-node) and `p8ldp` / `clbjk` / `xgllf` (same-node). Each warm startup recorded **7,538 RemoteCache reads and 0 RemoteClient reads**. `RemoteCache` alone does not identify locality: `886pj` and replacement `p8ldp` / `clbjk` are colocated with their CacheServers, whereas `bfbvx`, `xxskz`, `f9jbs`, and `2fvr9` connect to their respective servers from other nodes.
+All listed startups read the same **61,066,575,656 bytes = 56.87 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The historical cold and earlier same-node warm rows use `886pj`; the later same-node warm rows use replacement `p8ldp`, `clbjk`, and `xgllf` Pods with new UIDs; the cross-node warm rows use `bfbvx`, `xxskz`, `f9jbs`, and `2fvr9`, and the later cold-fill rows use `fbzgx` (cross-node) and `p8ldp` / `clbjk` / `xgllf` (same-node). Each warm startup recorded **7,538 RemoteCache reads and 0 RemoteClient reads**. `RemoteCache` alone does not identify locality: `886pj` and replacement `p8ldp` / `clbjk` / `xgllf` are colocated with their CacheServers, whereas `bfbvx`, `xxskz`, `f9jbs`, and `2fvr9` connect to their respective servers from other nodes.
 
 The earlier 886pj same-node result was **4.38×** the historical 1-CPU warm B baseline; [section 9](#9-follow-up-cacheserver-cpu-scaling-2026-12-12) contains the CPU/worker comparison. The earlier **bfbvx** cross-node streaming took **5.26 seconds longer** than same-node streaming (**20.44% lower throughput**) and was **1.06 seconds shorter** than Racer's historical peer-dominant observation (**4.12% higher throughput**). These are not controlled comparisons or isolated network-overhead measurements; see [section 10](#10-cross-node-warm-cache-bfbvx-startup-2026-12-13) for source evidence, Racer comparisons, and shared-counter limitations.
 
@@ -45,6 +46,8 @@ For **2fvr9**, all weight reads hit the retained peer cache and uploads did not 
 For the **14:11:06 new replacement clbjk warm startup**, streaming was **1.47 s shorter / 5.53% less time / 5.85% higher throughput** than the 13:17 warm load. Against Racer's same-node warm reference, it took **6.33 s longer / 33.71% more time / 25.21% lower throughput**. Pre-load full-cache logs, unchanged old file times, all-cache client reads and zero new uploads establish same-node warm reuse. These are single observations, not evidence of a stable optimization or a localized bottleneck. See [section 19](#19-same-node-warm-cache-clbjk-1411-replacement-startup-2026-12-13).
 
 For the **2026-12-14 08:24:46 xgllf cold startup**, **7,291 / 7,538 reads used Blob (96.72% by read count)** and **247 used the same-node CacheServer (3.28%)**. Streaming took **43.76 s**, close to the earlier **43.05–43.82 s** DACS cold fills. Against Racer's origin-fill reference, this is **3.06 s longer / 7.52% more time / 6.99% lower throughput**. Actual NVMe backing was verified, but the cache started empty; post-load occupancy does not establish a warm hit. See [section 20](#20-same-node-cold-fill-xgllf-startup-2026-12-14).
+
+For the **2026-12-14 12:14:39 replacement xgllf warm startup**, streaming was **18.75 s shorter / 42.85% less time / 74.97% higher throughput** than its earlier cold startup; complete loading was **11.895110 s shorter**. Against Racer's same-node warm reference, streaming took **6.23 s longer / 33.17% more time / 24.91% lower throughput**. Broad-window process I/O supports substantial NVMe-backed reads but does not measure exact per-load physical disk throughput; page-cache participation remains possible. See [section 21](#21-same-node-warm-cache-xgllf-replacement-startup-2026-12-14).
 
 The earlier approximately 0.635–0.647 GiB/s warm results below are **1-CPU / 8-worker baselines**, not the latest tuned result. The inspections at 09:56 and 11:28 on December 12 examined the same warm B startup, not independent repetitions. Sections 3–8 retain that historical evidence; the same-node 24/24 result comes from a subsequently authorized configuration change and one model rolling restart. The later bfbvx, fbzgx, xxskz, f9jbs, p8ldp, clbjk, 2fvr9, and xgllf startups were inspected read-only; these analyses did not initiate their loads. The earlier f9jbs peer result took **1.12 seconds longer** than Racer's peer observation (**4.18% more streaming time / 4.01% lower throughput**), and **0.62 seconds less** than xxskz (**2.17% less streaming time / 2.22% higher throughput**). Full evidence and comparison limits are in [section 13](#13-cross-node-warm-cache-f9jbs-startup-2026-12-13); the prior xxskz analysis remains in [section 12](#12-cross-node-warm-cache-xxskz-startup-2026-12-13).
 
@@ -102,10 +105,12 @@ The 24/24 trial had **zero CPU throttling and zero OOM events** in the measured 
 | Load format / DACS chunk size | `runai_streamer` / 8 MiB |
 | GPU memory utilization / effective max sequence length | 0.92 / 4096 |
 | Model container resources | One GPU; no explicit CPU or memory limit |
-| CacheServer topology | One replica; colocated for historical/886pj runs, both p8ldp cold/warm startups, the clbjk cold and warm startups, and the xgllf cold startup; on a different node for bfbvx, fbzgx, xxskz, f9jbs, and 2fvr9 (sections 10–20) |
+| CacheServer topology | One replica; colocated for historical/886pj runs, both p8ldp cold/warm startups, the clbjk cold and warm startups, and both xgllf cold/warm startups; on a different node for bfbvx, fbzgx, xxskz, f9jbs, and 2fvr9 (sections 10–21) |
 | CacheServer resources | **Latest: 24 CPU limit / 2 GiB memory / 24 workers**; historical cold/warm A/B: **1 CPU / 2 GiB / 8 workers** |
 | Cache capacity / backing | 100 GiB / real NVMe-backed hostPath |
 | `OMP_NUM_THREADS` / `OMP_WAIT_POLICY` | Unset in the inspected main and EngineCore processes |
+
+The latest xgllf warm runtime was separately verified live: **vLLM 0.34.0** (embedded commit `g62d4bc3c7`), **RunAI core/Azure 0.17.1**, **Python 3.12.16**, and **PyTorch 2.14.0+cu130**. Section 21.1 distinguishes distribution metadata, startup evidence and loaded native libraries, and explains why the mounted DACS `python3.10` path does not identify the inference interpreter.
 
 The three historical December 12 Pods ran on the same GPU node with the same immutable main-container image digest. The 11:28 inspection reverified **vLLM 0.34.0**, **RunAI Streamer core/azure 0.17.1**, and **PyTorch 2.14.0+cu130**. Main-container specs differed only in the generated Kubernetes ServiceAccount volume name. Unset OpenMP variables do not establish the actual thread count.
 
@@ -1582,3 +1587,143 @@ The Racer reference was inspected at demo commit **`b0da4c7cca34fd5573ee4f718f19
 Against Racer's origin-fill observation, xgllf streaming took **3.06 seconds longer / 7.52% more time / 6.99% lower throughput**. Its timing is also close to the earlier DACS cold fills. Different runs, cache implementations, client/runtime settings and source conditions prevent causal attribution: this is not proof that DACS is intrinsically slower or that the NVMe disk is a bottleneck. A warm-cache comparison would require a separately authorized controlled load after verifying retained cache contents; none was initiated here.
 
 Before/after checks verified unchanged model/cache Pod UIDs, specifications, container IDs, running start times and restart counts; both were Ready with **zero restarts**. The inspection only read existing logs, runtime/configuration, endpoint topology, metrics, mounts and file metadata. It did **not** create/restart workloads, modify the cluster, clear/prewarm cache, download model payload or initiate inference/benchmarks. This is a read-only analysis of an existing startup, not a new experiment. Credentials and raw private evidence are excluded from publication; previous sections retain their historical results.
+
+## 21. Same-node warm cache: xgllf replacement startup (2026-12-14)
+
+**The replacement `qwen3-coder-30b-a3b-instruct-xgllf-0` streamed the same weights in 25.01 seconds at 2.273998 GiB/s; complete model loading took 38.339696 seconds.** All **7,538 recorded weight reads** came from the retained **same-node NVMe-backed DACS CacheServer**, with **0 RemoteClient reads** and **no new cache uploads** in the compared server interval. This is warm reuse, unlike section 20's earlier same-name cold-fill startup. The loader is **RunAI Streamer + DACS StorageDirect, not Racer**.
+
+### 21.1 New model instance, retained cache and test environment
+
+| Identity / condition | Observation |
+|---|---|
+| Model namespace / Pod | `default/qwen3-coder-30b-a3b-instruct-xgllf-0` |
+| New warm model Pod UID | `11917897-5530-4863-91fa-59ddca7f8774` |
+| Earlier cold model Pod UID (section 20) | `70e6d344-cd81-48ed-9f28-dee6580a42c9` |
+| Warm Pod creation / main-container start | **12:14:39 / 12:14:50 UTC** |
+| Retained CacheServer | `kaito-workspace/cache-sample-0`, UID `8039e385-7ebf-4f00-b458-87d8c1910a5b`; same container running since **08:25:25 UTC** |
+| Model and cache node | Both on `aks-ws6d5c4c135-50101756-vmss000000` |
+| Discovery / inspected endpoints | One discovered server; sole current endpoint is the same-node CacheServer |
+| Main-container immutable image ID | `sha256:e8d8090e6ff45fd42a0ea93b6798f8845c7c0df6a4d239d112a17f9472015572`, unchanged from the cold startup |
+| Main-container image tag | `hariazstortest.azurecr.io/kaito-base:1ea0b2b32985cb0b` |
+| Loader / chunk size | `runai_streamer` with DACS StorageDirect / **8 MiB** |
+| DACS client image-volume reference | `mcr.microsoft.com/dacs/runai-dacs-client:v0.1.0`, unchanged; image-volume digest not independently verified |
+| CacheServer configuration | **24 CPU limit / 24 workers / 2 GiB memory / 100 GiB capacity**; **250m CPU / 100Mi memory requests** |
+| Server zero-copy configuration | `CACHESERVER_USE_ZEROCOPY=0`, unchanged |
+
+A recursive Pod-spec comparison with the saved cold instance found only the generated ServiceAccount projected-volume name and its two matching volumeMount names changed. Runtime settings otherwise matched. A stable main image digest does **not** independently establish the digest of the separately mounted DACS image volume. The new model UID distinguishes a new startup from another inspection of section 20; the retained cache UID/container distinguishes warm reuse from a newly created cache.
+
+#### Runtime versions: live read-only verification
+
+A later version check on **2026-12-14**, requested at **13:42 UTC**, verified the **same warm model UID**, main-container start at **12:14:50 UTC** and **restart count 0**. It did not create another startup.
+
+| Runtime component | Verified value | Evidence |
+|---|---|---|
+| vLLM | **0.34.0** | Installed distribution metadata, `vllm/_version.py`, and startup log |
+| vLLM embedded commit identifier | **`g62d4bc3c7`** | `__commit_id__` in `vllm/_version.py`; embedded build metadata only |
+| RunAI core distribution `runai-model-streamer` | **0.17.1** | `importlib.metadata`; loaded native core library corroborates runtime use |
+| RunAI Azure distribution `runai-model-streamer-azure` | **0.17.1** | `importlib.metadata`; loaded native Azure library corroborates runtime use |
+| Python | **3.12.16**, `/usr/local/bin/python3.12` | Interpreter check; main process and EngineCore executable inspection |
+| PyTorch distribution `torch` | **2.14.0+cu130** | Installed distribution metadata |
+
+The startup log at **12:15:25.780 UTC** reports `Initializing a V1 LLM engine (v0.34.0)` and `load_format=runai_streamer`. PID 1 runs `python3 /workspace/vllm/inference_api.py` with `--load-format=runai_streamer`; EngineCore PID **204** uses the same Python executable. Read-only `/proc/204/maps` inspection confirms these native libraries were loaded:
+
+```text
+/usr/local/lib/python3.12/site-packages/runai_model_streamer/libstreamer/lib/libstreamer.so
+/usr/local/lib/python3.12/site-packages/runai_model_streamer/libstreamer/lib/libstreamerazure.so
+/opt/cache-client/usr/local/lib/python3.10/dist-packages/py_dacs_client/libStorageDirect.so
+```
+
+`runai_streamer` is the **vLLM load-format identifier**, `runai-model-streamer` is the **installed distribution**, and `runai_model_streamer` is its **import module**. The DACS shared library's mounted `python3.10` directory does **not** mean inference runs on Python 3.10: the verified interpreter is **Python 3.12.16**. DACS client image version **v0.1.0** and RunAI package version **0.17.1** are different components. Version strings and an embedded commit identifier do not independently prove source provenance or that this runtime is byte-for-byte identical to an upstream release. No packages were installed or altered during verification.
+
+### 21.2 Timing, byte denominator and Ready-time boundaries
+
+| Metric | Warm observation |
+|---|---:|
+| Logical weight payload | **61,066,575,656 bytes = 56.872680463 GiB**, 16 shards |
+| Streaming complete | **12:16:07.214537446 UTC** |
+| Weight-streaming elapsed / logical throughput | **25.01 s / 2.273997619 GiB/s** |
+| Complete model loading finished | **12:16:08.891221140 UTC** |
+| Complete model loading / effective rate | **38.339696 s / 1.483388926 GiB/s** |
+| Complete-load time minus streaming time | **13.329696 s** of other loader overhead; not separately measured disk time |
+| Engine initialization | **82.75 s**, including **32.81 s** compilation; finished **12:17:31.680 UTC** |
+| Existing startup benchmark | **65.3 s** measurement window / **70.4 s** phase; finished **12:18:50.695 UTC** |
+| Pod Ready | **12:18:51 UTC** |
+| Main-container start → Ready / Pod creation → Ready | **241 / 252 s** |
+
+Final requested and serviced byte counters both equal **61,066,575,656**. The calculation is `61,066,575,656 / 2^30 / 25.01 = 2.273997619 GiB/s`; the stream log rounds this to **2.3 GiB/s**. The model's reported GPU memory usage is not the payload denominator. These are **application-level logical rates**, not measured disk/NIC bandwidth or inference-token throughput.
+
+Streaming is included in complete model loading, and compilation in engine initialization: do not sum overlapping timers. The existing startup benchmark was already configured and was **not triggered by this inspection**. Neither **241 seconds from container start** nor **252 seconds from Pod creation** is pure model-download time.
+
+### 21.3 Actual source: all recorded weight reads hit the same-node cache
+
+The final EngineCore PID **204** counters at approximately **12:16:07.217 UTC** were:
+
+```text
+ReadChunk: ChunkSize=8388608 Total=7538
+  PrefetchCache=0 RemoteCache=7538 RemoteClient=0
+  ZeroCopy=7032 SubChunk=361
+ReadFile requested: TotalReads=7538 TotalBytes=61066575656
+ReadFile serviced:  TotalReads=7538 TotalBytes=61066575656
+```
+
+**All recorded weight reads were cache reads; there was no recorded Blob payload fallback.** Blob SDK/provider initialization still appears in startup logs, but initialization does not demonstrate a weight download. `RemoteClient=0` does not exclude Blob metadata or authentication calls.
+
+Here `RemoteCache` denotes **RPC to the same-node CacheServer**, not a cross-node peer. Startup discovery of one server, the sole inspected service endpoint, and matching model/cache node identities establish the observed topology. `ZeroCopy=7032` is an overlapping **client statistic**, not an additional source count or evidence that server `CACHESERVER_USE_ZEROCOPY` was enabled; that setting remained **0**. `SubChunk=361` likewise overlaps other classifications.
+
+```text
+Retained NVMe-backed cache / possible OS page-cache hits
+  → same-node CacheServer RPC → DACS StorageDirect → RunAI → model loading
+
+No recorded Blob weight-payload reads; no new cache-upload payload.
+```
+
+### 21.4 Warm before streaming; NVMe evidence and attribution limits
+
+The cache was already complete at **12:14:25 and 12:15:25 UTC**, before weight streaming: **61,066,575,656 bytes** at both observations, stable afterward. Metadata-only inventory still found **7,284 payload files / 61,066,575,656 bytes**, unchanged from the earlier cold-fill inspection. The same cache process and container had remained running since **08:25:25 UTC**.
+
+Read-only `df` / `findmnt` reconfirmed actual backing:
+
+```text
+/var/lib/ssd/cacheserver/cache-sample/cache
+  under /var/lib/ssd/cacheserver
+  → /dev/nvme0n1[/ssd0] → ext4
+```
+
+Comparison with the saved earlier snapshot of the **same CacheServer instance/process** gives:
+
+| Counter | Earlier snapshot | Warm inspection | Change |
+|---|---:|---:|---:|
+| Successful cache downloads | 247 | 7,801 | **7,554** |
+| Successful-download payload bytes | 1,404,908,392 | 62,573,647,808 | **61,168,739,416** |
+| Successful cache uploads | 7,300 | 7,300 | **0** |
+| Upload payload bytes | 61,066,575,656 | 61,066,575,656 | **0** |
+| Same CacheServer `/proc/12/io` `read_bytes` | 459,845,632 | 61,620,555,776 | **61,160,710,144 bytes = 56.960350037 GiB** |
+
+Pre-load full occupancy, all-cache client source counters and zero new upload payload establish **warm reuse, not another model-sized fill**. The server comparison spans a broader interval than streaming and includes additional operations: **7,554 server downloads must not be equated to exactly 7,538 model weight reads**, and server byte deltas are not exact unique model-byte attribution.
+
+The process `read_bytes` growth, together with the verified NVMe-backed mount, supports **substantial backing-storage reads**, rather than a purely memory-only interpretation. However, the samples were **not synchronized to the 25.01-second streaming interval**, and process I/O accounting is not a per-file or per-load block trace. Other I/O, read-ahead and OS page-cache participation are not excluded. Do **not** divide this broad-window delta by 25.01 seconds and call it measured disk throughput, derive a precise physical-disk fraction, or claim every model byte was physically read from NVMe. The supported description is **same-node warm reuse of an NVMe-backed cache, with possible page-cache participation**.
+
+### 21.5 Comparison with earlier xgllf cold fill and Racer
+
+All rows use **56.872680463 GiB** of logical model weights. Racer references were checked at demo master **`795b30588f9315e6affc0bbe7764d7680b00681a`**; its reference-file bytes matched the earlier fetched reference. The closest source category is Racer's **same-node warm** observation, not its cross-node peer or Blob-origin-fill observation.
+
+| Observation | Streaming | Logical GiB/s | Complete model loading |
+|---|---:|---:|---:|
+| **DACS xgllf replacement: same-node warm, this startup** | **25.01 s** | **2.273998** | **38.339696 s** |
+| DACS xgllf earlier same-name cold fill, section 20 | 43.76 s | 1.299650 | 50.234806 s |
+| [Racer section 31: same-node warm](https://github.com/andyzhangx/demo/blob/795b30588f9315e6affc0bbe7764d7680b00681a/llm/distributed-cache/racer-test-result.md#L2578-L2664) | 18.78 s | 3.028364 | 25.076916 s |
+| [Racer section 29: peer-dominant warm](https://github.com/andyzhangx/demo/blob/795b30588f9315e6affc0bbe7764d7680b00681a/llm/distributed-cache/racer-test-result.md#L2410-L2521) | 26.79 s | 2.122907 | 33.026847 s |
+| [Racer section 34: Blob-origin-fill dominant](https://github.com/andyzhangx/demo/blob/795b30588f9315e6affc0bbe7764d7680b00681a/llm/distributed-cache/racer-test-result.md#L2843-L2974) | 40.70 s | 1.397363 | 47.805247 s |
+
+- **Versus earlier xgllf cold fill:** streaming was **18.75 s shorter / 42.85% less time / 74.97% higher throughput**; complete loading was **11.895110 s shorter**. The source changed from Blob-dominant cold fill to all-cache warm reuse. Same main image and normalized settings do not turn this into a controlled causal benchmark.
+- **Versus Racer same-node warm:** streaming was **6.23 s longer / 33.17% more time / 24.91% lower throughput**; complete loading was **13.262780 s longer**.
+- **Versus Racer peer warm:** streaming was **1.78 s shorter / 6.64% less time / 7.12% higher throughput**, but the current DACS source is **local**, not peer. Complete loading was **5.312849 s longer**, illustrating why streaming and complete-load timers must remain distinct.
+- **Versus Racer Blob-origin fill:** streaming was **15.69 s shorter / 38.55% less time / 62.73% higher throughput**. This compares different cache states and source paths, not like-for-like origin performance.
+
+These are historical single-startup measurements with different implementations, page-cache states, node activity and potentially other runtime settings. They do not prove intrinsic product superiority, a stable regression, an isolated network cost or an NVMe bottleneck. DACS uses an ext4-backed CacheServer path, whereas the cited Racer local result uses its raw-device/memory provider path. No new controlled benchmark was performed.
+
+### 21.6 Read-only verification and publication boundaries
+
+Before/after inspection checks verified unchanged model/cache **UIDs, specifications, container identities and start times**; both were **Ready with zero restarts**. The later runtime-version check still identified this same warm model UID and restart count **0**. Reinspecting it does not add another independent benchmark repetition.
+
+The inspections and this documentation update did **not** restart or create workloads, change cluster configuration, clear/prewarm cache, download model-weight payload, install packages, or initiate inference/benchmarks. Evidence came from existing logs, Pod/endpoint metadata, cache metrics, mount and file metadata, process I/O, installed distribution metadata and loaded-library mappings. Private raw logs, credentials and kubeconfig are not published. **Section 20 remains the historical cold startup; this section is its distinct warm replacement, not a rewrite of the cold result.**
