@@ -292,3 +292,65 @@ MRI 侧还需要避免 schema/admission 在存在 scaling 时自动填入 `repli
 > KServe provides typed scaling configuration for its prefill and decode workloads, while llm-d uses separate role-scoped autoscaling resources. These designs support independently addressable P/D capacity and explicit replica ownership, although their API layouts and autoscaling implementations differ.
 
 这比“所有 OSS 项目都不用顶层配置、全部把 scaling 放进 role”更准确，也能支持 KAITO 当前的 role-local typed API，而不过度推导其内部实现。
+
+## 9. P/D 比例：压测起点，不是固定配方
+
+### 9.1 没有适用于所有模型和负载的通用比例
+
+**以下比例是本文的工程压测建议，不是行业部署统计、来源已证明的最优比例，也不是 NVIDIA 或其他项目规定的默认值。** `1P:1D` 可作为功能验证和首轮对照基线，但不代表容量已经平衡。
+
+| 工作负载特征 | 建议纳入压测的 P:D 候选 | 验证重点 |
+| --- | --- | --- |
+| 尚未掌握真实负载 | `1:1` 基线 | 先定位排队和延迟瓶颈 |
+| 输出偏重，例如长文本生成 | 在基线外测试 `1:2`、`1:4` | Decode 吞吐、ITL 和 KV cache 容量是否受限 |
+| 输入偏重，例如长文档理解、短输出 | 在基线外测试 `2:1`、`4:1` | Prefill backlog 和 TTFT 是否受限 |
+
+这些只是扩大候选搜索范围的方向性建议。输入/输出 token 数的比例不能直接换算成 P/D 副本比例；高 prefix-cache 命中率也可能让“长输入”不再对应高 prefill 计算量。
+
+### 9.2 先统一计数单位：完整副本 / 并行组，不是 Pod 或 GPU
+
+这里 `P:D` 指能完成对应阶段的**完整服务副本（模型并行组）数量**，与第 6 节的 group 语义一致。一个副本可能包含多个 Pod/GPU；P、D 还可以使用不同的 tensor parallelism（TP）配置。
+
+例如，仅使用 TP、每个 TP rank 占一张 GPU，且不计其他组件时：
+
+```text
+Prefill：1 个副本 × TP4 = 4 张 GPU
+Decode ：2 个副本 × TP8 = 16 张 GPU
+副本 P:D = 1:2；GPU P:D = 4:16 = 1:4
+```
+
+存在 pipeline parallelism、其他并行维度或不同 Pod 布局时，应按实际每副本资源占用另算，不能从上述比例推断 Pod 数。
+
+### 9.3 用满足 SLO 的有效吞吐估算，再做端到端验证
+
+固定模型、精度、各角色的硬件/并行配置，以及**同一份请求分布和同一套 TTFT/ITL 延迟 SLO**，压测得到：
+
+- `qP`：每个完整 prefill 副本可持续处理的请求数/秒；
+- `qD`：每个完整 decode 副本可持续处理的请求数/秒。
+
+这里应通过并发扫描、确保另一侧不成为测量瓶颈，估计各阶段容量；不是直接拿稳定流水线中两侧相等的实际请求通过率当作容量。也不要混用 prefill 输入 tokens/s 和 decode 输出 tokens/s。
+
+在请求都经过 P、D 两阶段、流量均衡且容量近似线性扩展的简化条件下，两侧容量平衡意味着：
+
+```text
+P × qP ≈ D × qD
+D / P ≈ qP / qD
+```
+
+**纯演算示例，非实测：**若 `qP = 20 requests/s`、`qD = 5 requests/s`，则 `D/P ≈ 4`，可把 `P:D = 1:4` 纳入验证。实际部署仍需整数取整、容量余量和端到端压测；这不是自动伸缩控制公式，也不保证最优 GPU 成本。
+
+**不要用单请求的 prefill/decode 耗时比代替容量比。** Decode 的 continuous batching 会让多个请求并发推进，单请求生成时间长不意味着必须按相同比例增加 decode 副本。
+
+压测应覆盖真实 ISL/OSL（输入/输出长度）分布及其长尾、prefix-cache 冷热状态/复用率、KV transfer 带宽与传输延迟、KV cache 容量、batching 参数和流量突发；按目标分位数检查 TTFT/ITL，而不只看平均长度和平均吞吐。扩容后路由、缓存命中与传输争用都会变化，`qP`、`qD` 也需要重新评估。
+
+### 9.4 Autoscaling 不应锁死比例，但必须协调瓶颈
+
+P/D 独立伸缩的价值正是可以随负载改变容量配比，而非永远保持 `1:1` 或 `1:4`。实践中结合 prefill backlog/TTFT 与 decode KV 占用/ITL 等信号调整各角色，同时协调共享 GPU 预算、KV transfer 和 Ready 容量：只扩非瓶颈侧可能增加成本，甚至把更多请求压向瓶颈侧。仍需遵守前文“每个 scale target 只有一个有效 replica writer”的约束。
+
+**官方来源及支持边界：**
+
+- [NVIDIA Dynamo v1.7.1 Profiler](https://docs.nvidia.com/dynamo/v1.7.1/knowledge-base/modular-components/profiler/overview.md)：说明以 ISL/OSL、TTFT/ITL 目标进行 profiling，并分别优化 prefill/decode 的 TP 配置；**不为本文列出的 `1:1`、`1:2`、`1:4`、`2:1`、`4:1` 候选比例背书**。
+- [NVIDIA Dynamo v1.7.1 Planner Guide](https://docs.nvidia.com/dynamo/v1.7.1/knowledge-base/modular-components/planner/planner-guide.md)：说明运行时调整 P/D replica counts、使用不同角色的负载/性能信号并受 GPU 预算约束，支持“不锁死比例、协调容量”的设计；不是上述简化容量公式或数字示例的出处。
+- [llm-d token-aware autoscaling 指南（固定提交）](https://github.com/llm-d/llm-d/blob/b47cd4652ad74b44184abc66682cd346ee5fffcf/guides/workload-autoscaling/keda-epp-token-aware/README.md)：说明未缓存 prompt tokens 的 prefill 信号、decode KV cache 占用信号，以及必须沿真实 P/D 路径（含 KV transfer）校准吞吐；不提供通用最优 P:D 比例。
+
+上述候选比例、容量平衡推导及压测清单是基于这些机制的工程建议；本文未执行性能测试，不能把它们当作已验证的性能结论。
