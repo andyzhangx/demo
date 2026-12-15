@@ -6,15 +6,19 @@
 
 **Racer test runtime:** all three selected Racer observations below use **vLLM 0.34.0, CUDA 13.0 (PyTorch `2.14.0+cu130`) and RunAI 0.17.1**, but are separate startups, not a controlled three-scenario experiment. The origin-fill row now uses the **December 8, 02:26 startup / 40.70-second stream**. Earlier origin-fill results (**December 7: 41.68 s; December 2: 0.48 GiB/s**) remain in the historical table and sections 33/32 respectively.
 
-| Scenario | Racer throughput | DACS throughput | Racer / DACS throughput |
-|---|---:|---:|---:|
-| **1. Origin-fill-dominant / first-start scenario — DACS partial-cold baseline, not zero-cache** | **1.40 GiB/s** | **0.27 GiB/s** | **5.158×** |
-| **2. Same-node warm cache / inference restart scenario** | **3.03 GiB/s** | **2.25 GiB/s** | **1.345×** |
-| **3. Cross-node warm cache / another inference pod on another node** | **2.12 GiB/s** | **1.82 GiB/s** | **1.165×** |
+**DACS baseline:** the [December 13–14 scenario averages](dacs-test-result2.md#1-results-at-a-glance), using CacheServer **24-CPU limit / 24 workers**. Cold cache averages **4 startups**, excluding the first historical **1-CPU / 8-worker, 0.49 GiB/s** row; same-node warm cache averages **5 startups**; cross-node warm cache averages **4 startups**. Racer selections above remain unchanged: **40.70 s / 18.78 s / 26.79 s** streaming, respectively.
 
-**Origin-fill baseline caveat:** the selected DACS observation is **July 31, 2026, 15:26 UTC**, **same-node**, with the **cache filling during the load**: **209.92 s**, **277.4 MiB/s (~0.271 GiB/s)**, approximately **30% cache / 70% Blob-direct by chunk count**, **not byte share**. It is **partial cold, not a fully empty-cache/100%-miss measurement**. The first row compares Racer's origin-fill observation with this explicitly selected DACS partial-cold baseline, not a controlled no-cache A/B test. Table throughput values are rounded to two decimal places; ratios use unrounded normalized rates, not the displayed rounded values. Dates and configurations differ.
+| Scenario | Racer throughput | DACS mean throughput | Racer / DACS throughput | Racer throughput vs. DACS mean |
+|---|---:|---:|---:|---:|
+| **1. Cold cache / origin-fill-dominant first-start scenario** | **1.40 GiB/s** | **1.31 GiB/s** | **1.069×** | **+6.87%** |
+| **2. Same-node warm cache / inference restart scenario** | **3.03 GiB/s** | **2.37 GiB/s** | **1.275×** | **+27.52%** |
+| **3. Cross-node warm cache / another inference pod on another node** | **2.12 GiB/s** | **2.07 GiB/s** | **1.024×** | **+2.43%** |
 
-See [section 34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming) for the latest origin-fill result, partial-persistence caveat and updated comparison; [section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07) retains the preceding origin-fill result and [section 32](#32-racer-vs-dacs-three-cache-scenarios) preserves earlier comparisons and DACS source records. **The 5.158× ratio is an uncontrolled comparison with the selected DACS partial-cold observation, not a matched cold-cache product benchmark.** The detailed historical results below are retained separately.
+**Calculation:** DACS values are arithmetic means of the source table's logical throughput values, rounded half up to two decimal places. Before final rounding, the means are **1.3075 / 2.3747996 / 2.0725 GiB/s**, respectively. Ratios and percentage differences use these unrounded means and Racer's normalized rates (`61,066,575,656 / 1024^3 / streaming seconds`), not the displayed two-decimal values: `ratio = Racer rate / DACS mean rate`; `throughput difference = (ratio - 1) × 100%`. Ratios are rounded to three decimal places and percentages to two. An arithmetic mean of rates is not total bytes divided by total elapsed time, and the percentage column is not an elapsed-time reduction.
+
+**Comparison boundary:** these compare one selected Racer startup per scenario with multiple DACS startup observations, not matched repetitions or a controlled product benchmark. The DACS cold mean includes **one cross-node and three same-node cold fills**, all Blob-dominant with limited cache hits; the Racer origin-fill observation had small local reuse and only partial durable cache persistence. Thus the first row is **not a matched 100%-miss, equal-persistence test**. DACS warm observations recorded all weight reads from cache, whereas Racer's cross-node result was peer-dominant with some local reuse. Dates, software/configurations, placement and cache/persistence conditions differ. No new benchmark or cluster change was performed for this update.
+
+See [section 34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming) for the selected Racer origin-fill result and partial-persistence caveat, [section 31](#31-model0-0208-load-historical-recheck-at-0344-2026-12-07) for same-node warm evidence, and [section 29](#29-runai-0171-model2-on-a-new-node--remote-warm-nvme-peer-2679-second-streaming-2026-12-06) for cross-node evidence. [Section 33](#33-model0-new-node-origin-fill-4168-second-streaming-2026-12-07) and [section 32](#32-racer-vs-dacs-three-cache-scenarios) retain earlier historical comparisons; their July/September DACS baselines and ratios are **superseded for this Summary** by the December scenario averages above. Detailed historical records below remain unchanged.
 
 ### Detailed historical results
 
@@ -2666,7 +2670,7 @@ Private evidence validation records **169 checks PASS**. Publication preparation
 
 ## 32. Racer vs DACS: three cache scenarios
 
-**Historical comparison snapshot, before the December 7 09:27 startup:** this section retains the older **0.476 GiB/s / 1.758×** origin-fill comparison. Its selection statements below are scoped to that snapshot; the current Summary and [section 34](#34-december-8-model0-startup-4070-second-origin-fill-dominant-streaming) supersede only the origin-fill selection. Warm-cache selections are unchanged.
+**Historical comparison snapshot, before the December 7 09:27 startup:** this section retains the older **0.476 GiB/s / 1.758×** origin-fill comparison. Its selection statements and ratios below are scoped to that snapshot. The current [Summary](#summary) supersedes all three DACS baselines with December scenario averages and uses section 34's newer Racer origin-fill observation; the Racer warm-cache selections remain unchanged.
 
 This section directly compares the three requested inference-startup scenarios using the **latest available Racer observation for each cache path**, rather than applying the latest local-warm result to every scenario. DACS uses the explicitly selected **July 31, 2026, 15:26 UTC partial-cold** observation for the origin-fill comparison and the documented **September 12** host-local/cross-node warm observations. The first row is a mixed-cache historical baseline, **not a zero-cache measurement**. **No new benchmark, cache reset, pod restart or scale-out was performed to create this comparison.**
 
@@ -2679,7 +2683,7 @@ This section directly compares the three requested inference-startup scenarios u
 
 ### 32.2 Direct throughput comparison
 
-The compact comparison table **at the beginning of [Summary](#summary)** now incorporates section 34's newer origin-fill observation. The ratios below preserve this section's earlier historical selection, not the updated summary's origin-fill ratio.
+The compact comparison table **at the beginning of [Summary](#summary)** now incorporates section 34's newer Racer origin-fill observation and the December DACS scenario averages. All three ratios below preserve this section's historical selections, not the updated Summary's ratios.
 
 For the selected observations, Racer/DACS throughput is **1.758× for the origin-fill versus DACS partial-cold row**, **1.345× for same-node warm cache**, and **1.165× for cross-node warm cache**. These are **historical observed comparisons, not a controlled product benchmark**. The origin row deliberately retains the selected mixed-cache DACS baseline and must not be described as a matched zero-cache test.
 
@@ -2713,7 +2717,7 @@ The selected observations span **July/September versus December**, with differen
 
 ## 33. Model0 new-node origin fill: 41.68-second streaming (2026-12-07)
 
-**Historical snapshot:** the measurements and 5.036× comparison below describe the December 7 observation. Section 34 now supplies the current Summary origin-fill selection; the original evidence and comparison are preserved here.
+**Historical snapshot:** the measurements and 5.036× comparison below describe the December 7 observation. Section 34 supplies the current Summary Racer origin-fill selection, while the Summary uses December DACS scenario averages. The original evidence and historical DACS comparison are preserved here.
 
 ### 33.1 Scope and identity
 
@@ -2835,7 +2839,7 @@ Keeping the user-selected **July 31, 15:26 UTC DACS partial-cold** baseline (**2
 DACS stream time / current Racer stream time = 209.92 / 41.68 = 5.036468×
 ```
 
-This updates the Summary origin-fill row to **Racer 1.36 GiB/s versus DACS 0.27 GiB/s, 5.036×**. Same-node and cross-node warm selections remain unchanged. The two systems were observed on different dates, versions and cache/persistence conditions; **this is not a matched zero-cache benchmark, not an intrinsic product-level advantage, and not a comparison of complete cache-fill bandwidth**. Section 32 retains the previous **1.758×** historical comparison for traceability.
+At publication, this updated the Summary origin-fill row to **Racer 1.36 GiB/s versus DACS 0.27 GiB/s, 5.036×**, leaving the warm selections unchanged. This historical comparison is now superseded in the Summary by the newer Racer origin-fill observation and December DACS scenario averages. The two systems were observed on different dates, versions and cache/persistence conditions; **this is not a matched zero-cache benchmark, not an intrinsic product-level advantage, and not a comparison of complete cache-fill bandwidth**. Section 32 retains the previous **1.758×** historical comparison for traceability.
 
 Evidence was retained locally as `racer-model0-analysis-20261207-0946` (analysis summary, exact logs, Pod/runtime snapshots, hardware and dataplane counters, evidence hashes). Only this report is published: no kubeconfig, credential, private endpoint or raw diagnostic bundle is included. No new performance test was run to write this section.
 
@@ -2959,13 +2963,15 @@ The current origin-fill throughput is **2.408% higher** than section 33's result
 
 Two intervening December 7 inspections were saved locally but not previously added as full report sections: the **13:00 warm-consistent startup** streamed in **18.66 s / 3.047839 GiB/s**, while the **13:44 origin-fill-dominant startup** streamed in **40.14 s / 1.416858 GiB/s**. Current streaming takes **2.181×** the former's time and **1.40%** more than the latter. These are different Pod/cache instances; the source/cache distinction matters more than the small difference among origin-fill measurements.
 
-Keeping section 32's user-selected DACS **209.92-second partial-cold** baseline, the current ratio is:
+Using the current Summary's DACS **cold-cache arithmetic mean of 1.31 GiB/s** (**1.3075 GiB/s before rounding**, 4 December 13–14 cold fills; first historical 0.49 GiB/s row excluded), the updated origin-fill comparison is:
 
 ```text
-209.92 / 40.70 = 5.157740×
+Racer rate = 61,066,575,656 / 1024^3 / 40.70 = 1.397363156... GiB/s
+Racer / DACS mean = 1.397363156... / 1.3075 = 1.068728991... → 1.069×
+Racer throughput difference = (1.068728991... - 1) × 100% → +6.87%
 ```
 
-This updates the Summary origin-fill row to **Racer 1.40 GiB/s versus DACS 0.27 GiB/s, 5.158×**. Same-node and cross-node warm selections are unchanged. The DACS observation was approximately 30% cache / 70% Blob-direct **by chunk count**, not byte share, and differs in date/runtime/cache/persistence conditions. **This is an observational comparison, not a matched zero-cache product benchmark or complete durable cache-fill bandwidth comparison.**
+The Summary now reports **Racer 1.40 GiB/s versus DACS mean 1.31 GiB/s, 1.069× (+6.87%)** for cold/origin-fill loading. With the Racer warm selections unchanged, the updated DACS means of **2.37 GiB/s same-node / 2.07 GiB/s cross-node** yield **1.275× (+27.52%) / 1.024× (+2.43%)**, using unrounded means and Racer rates as documented in the Summary. These supersede the July/September-based Summary ratios. The DACS cold mean mixes same-node and cross-node fills; Racer's origin-fill persistence was partial. **These single-Racer-versus-DACS-mean observations are not matched zero-cache product benchmarks or complete durable cache-fill bandwidth comparisons.**
 
 ### 34.7 Evidence and publication boundary
 
