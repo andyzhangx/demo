@@ -154,3 +154,34 @@ All components are open source: KAITO (CNCF Sandbox), llm-d, Gateway API Inferen
   - current: `llm-d-router` with the current P/D integration model
   - next: role-aware autoscaling, more precise prefix-cache routing, and tiered prefix cache
 - Consistent session framing: the talk should present `llm-d-router` plus the current P/D integration model as the **current** design, not as a fully completed future-state architecture.
+
+---
+
+## Venue and Hotel Planning
+
+*Planning notes, separate from the CFP submission. Hotel information checked on December 15, 2026.*
+
+- **Event:** KubeCon + CloudNativeCon Europe 2027, March 15–18, Barcelona, Spain.
+- **Venue entrance:** Fira Gran Via **North Access / Hall 8**, Carrer del Foc, 37, 08038 Barcelona. Plan the hotel commute to this entrance, not the venue's south entrance.
+- **Sources:** [Official venue and travel information](https://events.linuxfoundation.org/kubecon-cloudnativecon-europe/attend/venue-travel/#hotel-information) and [official bnetwork hotel booking portal](https://kubeconcloudnativecon2027.bnetwork.com/).
+
+### Nearby Hotels
+
+Distances and walking times below are the estimates displayed by bnetwork for **Fira Barcelona Gran Via (North Entrance - Hall 8)**. They are separate source estimates, not walking times calculated from the displayed distance; check the actual pedestrian route before travel. Rates are starting prices shown for **March 15 check-in to March 18 check-out, 2027 (3 nights)**, not guaranteed quotes for other dates.
+
+| Hotel | Listed distance to north entrance | Estimated walk | Starting rate per night | Recommendation |
+|---|---:|---:|---:|---|
+| **Hotel SB Plaza Europa** | **640 m** | **8 min** | **€295** | **First choice for attending the conference:** short walk and lower price than AC Hotel Som. |
+| AC Hotel Som by Marriott | 640 m | 8 min | €375 | Same short commute; consider if Marriott is preferred and the higher rate fits the budget. |
+| Alexandre Fira Congress | 840 m | 10 min | €295 | Nearby alternative if SB Plaza Europa has no suitable room. |
+| Hotel Porta Fira 4★ Sup | 950 m | 15 min | €295 | Same starting price, but a longer walk to the conference entrance. |
+| Renaissance Barcelona Fira Hotel | About 1 km | 22 min | €319 | Consider for a Renaissance preference; less convenient for walking to this entrance. |
+
+**Recommended:** [Hotel SB Plaza Europa via the official booking portal](https://kubeconcloudnativecon2027.bnetwork.com/en/Hotels/40bfb62d-725e-4ed0-b91d-7486268f5b23). At the listed starting rates, 3 nights cost **€885**, versus **€1,125** at AC Hotel Som, a **€240** difference before additional fees and local taxes.
+
+### Booking Caveats
+
+- The official block rates include **breakfast and 10% VAT (Value Added Tax)**. VAT is already included in the displayed price; **local tourist tax is additional**.
+- Full room and VAT payment is required at booking. Credit-card payment adds a **2.5% fee**.
+- The published cancellation penalty is **50% of cancelled room-night costs from December 12, 2026 through February 8, 2027**, and **100% from February 9, 2027 onward**. If travel approval, visa or dates are uncertain, compare refundable rates on the hotel website or corporate travel portal before booking.
+- The official room block closes **February 8, 2027 at 23:59 CET**, or earlier if sold out. Rates and availability can change; recheck the actual stay dates, especially if arriving March 14.
