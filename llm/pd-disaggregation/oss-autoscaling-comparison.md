@@ -1,6 +1,6 @@
 # OSS 项目的 Prefill/Decode 分离 Autoscaling 对比
 
-调研日期：**2026-12-14**；AIBrix 与官方示例索引补充于 **2026-12-15**。
+调研日期：**2026-12-14**；AIBrix 与官方示例索引补充于 **2026-12-15**；KAITO PR #2503 的 CRD field / annotation 详细分析补充于 **2026-12-16**。
 
 本文对比 KServe、llm-d、Kubernetes LeaderWorkerSet/DisaggregatedSet、NVIDIA Dynamo 和 AIBrix 的 P/D autoscaling API、指标、伸缩目标与控制权，并讨论对 KAITO MultiRoleInference（MRI）的参考意义。
 
@@ -343,6 +343,8 @@ Pooled 示例的 prefill 使用 `prefill_queue_length`，target `10`、副本 `2
 
 ## 10. 对 KAITO MRI Option #3 的建议
 
+三种输入方案、CRD field 与 annotation 的取舍及当前 defaulting/controller 证据，详见[第 12 节](#12-kaito-pr-2503typed-crd-field-与-annotation-的详细取舍)。
+
 ### 10.1 可以直接借鉴的设计
 
 1. **Typed、role-local 的用户 API。** KServe 的 role workload scaling 是直接参考。
@@ -442,3 +444,173 @@ P/D 独立伸缩的价值正是可以随负载改变容量配比，而非永远�
 - [llm-d token-aware autoscaling 指南（固定提交）](https://github.com/llm-d/llm-d/blob/b47cd4652ad74b44184abc66682cd346ee5fffcf/guides/workload-autoscaling/keda-epp-token-aware/README.md)：说明未缓存 prompt tokens 的 prefill 信号、decode KV cache 占用信号，以及必须沿真实 P/D 路径（含 KV transfer）校准吞吐；不提供通用最优 P:D 比例。
 
 上述候选比例、容量平衡推导及压测清单是基于这些机制的工程建议；本文未执行性能测试，不能把它们当作已验证的性能结论。
+
+## 12. KAITO PR #2503：Typed CRD Field 与 Annotation 的详细取舍
+
+### 12.1 调研范围与结论
+
+**补充日期：2026-12-16。** 本节检查 [KAITO PR #2503](https://github.com/kaito-project/kaito/pull/2503) 的 head `ff847a914529b0a1a37c5b2667df1abb1d0a648c`、该版本的 MRI API/defaulting/controller 和提案讨论。**该 PR 当前只新增 proposal，尚未实现所提议的 autoscaling 配置入口。** 以下区分已检查的代码事实、提案要求和工程建议；没有部署、执行扩缩容测试或修改 KAITO 代码。
+
+**建议：对用户暴露 typed `spec.roles[].scaling`，内部继续转换为现有 child InferenceSet annotations，即 Option #3。** 这是用户配置接口与执行接口分层，不是重写 autoscaler，也不要求 KEDA 直接读取 MRI typed fields。
+
+### 12.2 三种方案的真正区别
+
+| 方案 | MRI 用户配置位置 | 需要修改 MRI CRD 吗？ | 核心特征 |
+| --- | --- | --- | --- |
+| **Option #1** | 顶层 `metadata.annotations`；gate + 按角色索引的 序列化 YAML role map | 不新增 policy spec 字段；共同的 defaulting/admission/兼容性工作仍不能跳过 | 入口轻量，但策略藏在字符串中，且与 role spec 分离 |
+| **Option #2** | `spec.roles[].annotations` | **需要**，新增 role 字段 | 策略靠近 role，但 bounds/metrics 仍采用 annotation 字符串协议 |
+| **Option #3** | Typed `spec.roles[].scaling` | **需要**，新增结构化 API | 角色级、类型明确；存在合法 policy 即表示启用 |
+
+**Option #2 不是“不改 CRD”的 annotation 方案**；它同样需要更新 API types、CRD 和生成代码，只是新增的是字符串 map，而不是 typed scaling policy。
+
+所有方案的执行链一致：
+
+```text
+MRI 上选定的唯一 policy 输入
+  → MRI controller 校验、按 role 规范化
+  → child InferenceSet.metadata.annotations 中的 scaledobject.kaito.sh/*
+  → 现有 kaito scaler → ScaledObject → HPA
+  → child InferenceSet /scale → Workspaces
+```
+
+Option #1 不能把父 gate 或完整 role map 原样广播给所有 children；必须只为列出的角色生成各自的启用标记、bounds 和 metrics。Option #3 也只生成现有 child annotations：**不新增 InferenceSet typed scaling 字段，不增加新的 scaler policy reader，不要求修改上游 KEDA API/controller。**
+
+### 12.3 Typed Field 与顶层 Annotation 的优劣
+
+| 维度 | Typed CRD field：Option #3 | 顶层 annotations：Option #1 |
+| --- | --- | --- |
+| 用户体验 | 标准结构化 YAML，字段和数值类型明确，policy 与 role 相邻 | annotation 字符串中嵌套 YAML 策略，bounds 使用字符串，容易出现 key 拼写和嵌套缩进错误 |
+| 发现性 | OpenAPI schema、`kubectl explain`、IDE 补全可描述字段 | 自定义 annotation value 的结构主要依赖外部文档 |
+| 校验 | 可组合 schema、CEL、webhook，尽早拒绝不完整 policy、越界参数和互斥字段 | 也能严格校验，但 序列化策略 value 通常需要 admission/controller 自定义解析；不会因为放入 metadata 就自动获得业务校验 |
+| 更新检测 | spec 修改推进 generation，适合标准 reconcile 与 observedGeneration 模式 | annotation-only 修改通常不推进 generation，需要显式覆盖相应事件与策略收敛确认 |
+| GitOps / diff | 结构化字段通常更易读、审查和比较 | 序列化 YAML role map 的局部修改仍是替换一个字符串；文本 diff 能看变化，但 Kubernetes 不理解内部字段 |
+| Server-Side Apply | 可实现字段级管理，但细粒度取决于结构化 schema、map/list 定义 | 不同 annotation key 可以分别管理；同一 role-map key 内没有字段级 ownership |
+| 初期开发与发布 | 需要更新 types、CRD、代码生成、admission、controller 和文档 | 输入入口更轻；仍需实现 parser、validation、watch、projection 和 ownership |
+| 长期兼容性 | 正式 API 契约更明确，但需要版本演进、弃用和迁移设计 | 初期灵活；一旦公开并被使用，key、序列化结构和含义同样成为兼容性契约 |
+| 现有 scaler 复用 | 增加 typed → annotation 的确定性转换层 | 更接近现有表示，但角色映射和 child 投射仍不可省略 |
+| 性能与运行安全 | 字段形式本身不提升扩缩容性能，也不自动提供安全 drain | 同样如此；主要区别是配置可靠性、可维护性和发布成本 |
+
+**不能过度推导的几点：**
+
+- Annotations 不是“无法校验”，而是其字符串内部缺乏原生 typed schema 的便利；typed API 也不是仅声明 struct 就完成所有校验。
+- Typed fields 不自动提供精细 SSA ownership。所检查 MRI 的 `roles` 类型没有声明按 `type` 分组的 list-map 标记；不能直接承诺不同 manager 已可无冲突地分别拥有两个角色。若需要此能力，应另行评估 schema 与迁移兼容性。
+- 两种配置形式均**不自动获得字段级 RBAC 隔离**。允许 update/patch MRI 的权限通常不能简单按 `scaling` 与其他字段划分；有此需求应增加 admission/policy 控制。
+- 不能把“annotation 不新增 spec policy 字段”说成“不需要升级 controller/admission”或“旧版一定能正确执行新策略”。
+
+### 12.4 为什么本场景更适合 typed scaling？
+
+**A. 策略属于核心期望状态。** 它决定每个角色的 Workspace 数量、GPU 容量上限及相关成本、指标阈值和副本控制权，不只是附加标签。让 policy 与 role 同处 spec，语义比顶层序列化 role map 更直接。
+
+下面是 **Option #3 的拟议结构摘录，不是当前可直接部署的完整 manifest**；其他必需角色和工作负载字段已省略，阈值只是提案例子：
+
+```yaml
+spec:
+  roles:
+    - type: prefill
+      scaling:
+        minReplicas: 1
+        maxReplicas: 8
+        metric:
+          type: Gauge
+          name: vllm:num_requests_waiting
+          scaleUpThreshold: 8
+          scaleDownThreshold: 1
+      # 自动扩缩容时省略 replicas
+```
+
+存在合法 `scaling` 即表示启用，不另加 `enabled`，可减少“enabled=false 却有完整 policy”或“enabled=true 却没有 policy”的歧义状态。但仍需拒绝空对象、不完整 policy、非法类型和 bounds。
+
+**B. `replicas` 与 `scaling` 更容易互斥。** 同一 role 应选择固定 `replicas`，或选择自动伸缩 `scaling`；不能把两者同时出现解释为“一个是初始值”，也不能静默忽略其中之一。Typed policy 与 `replicas` 位于同一对象，便于校验。Option #1 也能实现，但要关联 metadata 中解析出的 role 与 spec 中的副本配置。
+
+**C. 策略更新与状态确认更自然。** 例如只把 prefill 上阈值从 8 改到 12：typed field 修改推进 generation；顶层 annotation 修改通常只推进 resourceVersion。若实现使用 generation-only predicate，后者可能被过滤；仅用 `status.observedGeneration` 也不足以确认最新 annotation policy 已投射。Option #1 必须检测相关 annotation 变化，并用适当的状态/策略版本机制确认收敛。**这里是设计与测试要求，不是在断言所检查 controller 已存在 generation-filter bug。** Option #2 的 annotations 位于 spec，因此具备 generation 更新优势，但仍保留字符串格式的弱点。
+
+### 12.5 两种形式都必须解决的代码与运行时问题
+
+#### 12.5.1 省略 replicas 不等于控制权已交给 HPA
+
+当前 `MultiRoleInference.SetDefaults` 会把 nil 填为 1：
+
+```go
+if m.Spec.Roles[i].Replicas == nil {
+    one := int32(1)
+    m.Spec.Roles[i].Replicas = &one
+}
+```
+
+MRI controller 则在 role replicas 非 nil 时写入 child：
+
+```go
+if role.Replicas != nil {
+    desired.Spec.Replicas = role.Replicas
+}
+```
+
+因此，**若 admission 调用该 defaulting 路径，仅在用户 YAML 省略 replicas，仍可能持久化成 1，使父 controller 与 HPA 争写副本数。** 这是基于源码的风险分析，本文未通过集群实验复现。所检查 base CRD 的 role replicas schema 本身未设置 `default: 1`；不要把具体问题误写成该 schema 当前已存在无条件默认值。实际升级仍需一起核对 base/Helm schema 和 admission。
+
+不论选择哪个输入方案，都需要 policy/ownership-aware defaulting：
+
+- 新的普通固定副本角色保留兼容的默认值。
+- 管理式 autoscaling 或已识别的 external ownership 下，省略的 replicas 必须在 API 持久化后仍保持 nil。
+- 开启自动伸缩时先释放固定副本写入；关闭时先协调旧 autoscaler/HPA 退出，再以明确目标副本数接管，不能因 policy 被删就注入默认一副本。
+- 不接管手动创建的 autoscaler；冲突应拒绝或报告，不静默选择“谁最后写谁生效”。
+
+#### 12.5.2 必须投射到 child metadata，而不是 workload template
+
+提案指定的 scaler 输入是 **`child InferenceSet.metadata.annotations`**。当前 MRI controller 另有把父 annotations 复制到 `desired.Spec.Template.Annotations` 的通用路径；代码说明 InferenceSet controller 会继续将其复制到 Workspace。
+
+**这条模板传播路径不等于 autoscaling 策略投射。** 不能直接把 parent role map/gate 扔进模板、传播到 Workspace/Pod，再声称 scaler 已正确配置。应按 role 校验、生成 child metadata 中支持的 keys，更新和删除时保持角色隔离，并保留无关 metadata。
+
+#### 12.5.3 Child annotation 不等于现有 scaler 已支持 MRI child
+
+提案明确把“当前文档记录的 MRI-child exclusion”列为集成前提。必须核实选定 scaler 版本是否会 watch/reconcile 这些 children，并在不破坏 standalone InferenceSet 行为的情况下接通。本文未独立跑通这条链，不能宣称 annotations 一写入就能自动伸缩。
+
+#### 12.5.4 输入格式不会替代指标和安全缩容能力
+
+无论选 typed field 还是 annotation，都必须检查：
+
+- 指标新鲜度、Workspace 覆盖率和 readiness；缺失/无效指标不能导致误缩容。
+- 稳定窗口、扩缩容速率、bounds 与既有 Gauge/Histogram 聚合语义。
+- 删除 Workspace 前停止新分配，确认在途请求与 KV transfer 完成，再复核是否仍需缩容；无法确认 drain 时保持运行。
+- 现有运行时如果缺少必要安全能力，应阻止 downscale 并单独追踪，而不是扩大 MRI 输入适配器范围、顺便发明新算法。
+
+### 12.6 Option #2 的定位：折中方案，但不是默认首选
+
+`spec.roles[].annotations` 的优点是 role-local、spec 更新推进 generation、易于复用现有 keys；如果 KAITO 明确需要通用的角色级 metadata 扩展接口，它有独立价值。
+
+但若唯一需求是暴露 autoscaling，它**已经承担 CRD/API 演进成本，却仍保留字符串 bounds、序列化 YAML metric 和自定义解析**，没有获得完整 typed policy 的发现性与结构化校验收益。通用 annotation 透传也需要明确支持范围与 ownership，不能默认为任意 key 都安全。
+
+因此，不建议仅为了回避设计 `scaling` 就新增一个不加约束的 annotations map。
+
+### 12.7 推荐实施边界与验证清单
+
+**长期正式入口：Option #3；短期实验且明确暂不承诺 spec policy API 时，才优先考虑 Option #1。** 两者都必须实现完整校验和控制权处理；annotation 不是省略这些工作的捷径。
+
+Option #3 的建议边界：
+
+1. **只有一个 MRI policy 来源。** 选定 typed policy 后拒绝竞争的 MRI annotation policy，不实现两套入口的优先级；standalone InferenceSet 的旧 annotation API 继续保留。
+2. **小范围 typed 语义。** 完整 bounds、一个受支持的 metric，`scaling` 与显式 replicas 互斥。按提案校验 `1 <= minReplicas <= maxReplicas`、有限非负阈值且 down < up；不承诺 scale-to-zero。
+3. **确定性转换。** Typed `Gauge`/`Histogram` 转为既有 `gauge`/`histogram`；数值转为已有 annotation 需要的表示；`metricCacheWindow` 转为 `metriccachewindow`。Histogram 窗口若提供，须为正整数秒；Gauge 拒绝窗口；省略窗口时保留现有 scaler 默认行为。
+4. **不增加第二套决策语义。** 不在本适配器中引入多指标、percentile、聚合覆盖或共享预算 Planner；不新增 InferenceSet typed field、MRI `/scale` 或 KEDA API。
+5. **升级与回滚有序。** 配套升级 MRI CRD/admission/controller，再启用新字段。降级前，在兼容 controller 仍运行时先释放 autoscaler/external ownership 并持久化明确固定副本；不能把 external ownership 当作对旧默认值行为安全的降级终点。
+6. **状态可诊断。** 按角色报告 ownership、policy convergence、scaling readiness 和 blocked drain；输入无效时不能部分应用或隐式关闭 autoscaling。
+
+建议测试至少覆盖：
+
+- Base/Helm 安装下 API-server 持久化后的 nil/default 行为，固定角色兼容性与已识别外部 ownership。
+- `replicas + scaling`、空 policy、非法角色/bounds/metric/window 等拒绝路径；完整策略验证成功后才投射。
+- 只修改一个 role 时另一个 role 不受影响；policy 更新/移除、无关 metadata 保留、annotation-only 事件路径（若选 Option #1）。
+- Typed 输入与等价的现有 InferenceSet annotations 产生相同下游策略，包括类型大小写、数值转换和窗口省略/defaulting。
+- 固定/自动/外部管理间的单一副本写入者交接，不抢占手动 autoscaler。
+- MRI child scaler 集成与 standalone InferenceSet 回归；指标不完整和 drain 不可确认时不误缩容。
+
+**最终判断：typed CRD field 更适合稳定的用户接口；annotation 适合继续作为与现有 scaler 兼容的内部接口。采用这两层并不矛盾，也不要求重写现有 autoscaling。**
+
+### 12.8 固定版本依据
+
+- [PR #2503 提案：选项、共同要求、实现边界](https://github.com/kaito-project/kaito/blob/ff847a914529b0a1a37c5b2667df1abb1d0a648c/docs/proposals/20261103-role-aware-pd-autoscaling.md)
+- [MRI API：roles、replicas 类型与 nil 注释](https://github.com/kaito-project/kaito/blob/ff847a914529b0a1a37c5b2667df1abb1d0a648c/api/v1alpha1/multiroleinference_types.go)
+- [MRI SetDefaults：nil replicas 填为 1](https://github.com/kaito-project/kaito/blob/ff847a914529b0a1a37c5b2667df1abb1d0a648c/api/v1alpha1/multiroleinference_default.go)
+- [MRI controller：非 nil replicas 写入与模板 annotations 传播](https://github.com/kaito-project/kaito/blob/ff847a914529b0a1a37c5b2667df1abb1d0a648c/internal/controller/multiroleinference/controller.go#L433-L477)
+- [Base MRI CRD：与 defaulting/admission 区分核对](https://github.com/kaito-project/kaito/blob/ff847a914529b0a1a37c5b2667df1abb1d0a648c/config/crd/bases/kaito.sh_multiroleinferences.yaml)
+
+上述结论限定于记录的版本。前文其他项目的 typed API、独立策略资源与 Planner 说明的是多种设计选择，并不构成“所有 OSS 项目必须使用同一种 API 布局”的证据。
