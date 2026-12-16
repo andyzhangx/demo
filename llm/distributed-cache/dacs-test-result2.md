@@ -1,6 +1,8 @@
 # DACS + RunAI Streamer: Qwen3 30B cold-fill versus warm NVMe-cache throughput
 
-**Latest inspected startup:** third observed cross-node `8bcrb` startup, created **2026-12-16 13:35:46 UTC**: **25.74 s / 2.209506 GiB/s** CPU streaming and **32.079839 s** complete model loading. All **7,538 recorded model chunk reads hit the retained remote peer**; no recorded Blob weight fallback or new uploads. Client downloads match server increments exactly, while CacheServer process `read_bytes` remains unchanged, strongly supporting **peer page-cache service behind NVMe backing**. The three peer observations are **25.74 / 25.73 / 25.74 s** (range **0.01 s**, not a statistical guarantee). See [section 34](#34-cross-node-warm-cache-8bcrb-third-startup-2026-12-16).
+**Latest inspected startup:** fourth observed cross-node `8bcrb` startup, created **2026-12-16 14:11:58 UTC**: **25.73 s / 2.210365 GiB/s** CPU streaming and **31.956375 s** complete model loading. All **7,538 recorded model chunk reads hit the retained remote peer**; no recorded Blob weight fallback or new server uploads. Server process `read_bytes` is unchanged, strongly supporting **peer page-cache service behind NVMe backing**. The current client periodic counter flush was not yet present, so no independent dual-sided API-counter match is claimed. Four peer streams measured **25.74 / 25.73 / 25.74 / 25.73 s** (mean **25.735 s**, range **0.01 s**, not a statistical guarantee). See [section 35](#35-cross-node-warm-cache-8bcrb-fourth-startup-2026-12-16).
+
+**Previous cross-node warm startup:** third observed cross-node `8bcrb` startup, created **2026-12-16 13:35:46 UTC**: **25.74 s / 2.209506 GiB/s** CPU streaming and **32.079839 s** complete model loading. All **7,538 recorded model chunk reads hit the retained remote peer**; no recorded Blob weight fallback or new uploads. Client downloads match server increments exactly, while CacheServer process `read_bytes` remains unchanged, strongly supporting **peer page-cache service behind NVMe backing**. The three peer observations are **25.74 / 25.73 / 25.74 s** (range **0.01 s**, not a statistical guarantee). See [section 34](#34-cross-node-warm-cache-8bcrb-third-startup-2026-12-16).
 
 **Previous cross-node warm replacement:** `8bcrb`, created **2026-12-16 12:25:15 UTC**, reused the retained **cross-node peer cache**: **25.73 s / 2.210365 GiB/s** CPU streaming and **32.106287 s** complete model loading. All **7,538 recorded model chunk reads hit cache**, with **0 Blob-provider payload reads**; server download increments match client counters, with **no new uploads**. CacheServer process `read_bytes` did not increase while serving the load, strongly supporting **peer page-cache service behind the NVMe-backed cache**, not physical NVMe throughput. Streaming differs from the preceding **25.74 s** by only **0.01 s**. See [section 33](#33-cross-node-warm-cache-8bcrb-replacement-startup-2026-12-16).
 
@@ -34,7 +36,7 @@ This report includes only DACS startup observations in which the CacheServer was
 
 ## 1. Results at a glance
 
-**Latest cross-node warm result:** December 16 `8bcrb`, created **13:35:46 UTC**, measured **25.74 s / 2.209506 GiB/s**, with **32.079839 s** complete loading. All recorded model reads used the retained peer, with no new uploads or recorded Blob weight fallback; unchanged server disk-read accounting strongly supports page-cache service. Three peer startups measured **25.74 / 25.73 / 25.74 s**, outside the historical averages; see [section 34](#34-cross-node-warm-cache-8bcrb-third-startup-2026-12-16).
+**Latest cross-node warm result:** December 16 `8bcrb`, created **14:11:58 UTC**, measured **25.73 s / 2.210365 GiB/s**, with **31.956375 s** complete loading. All recorded model reads used the retained peer; unchanged server disk-read accounting strongly supports page-cache service. Current client periodic counters were not yet available; final model-read statistics and server increments establish the source evidence. Four peer streams measured **25.74 / 25.73 / 25.74 / 25.73 s**, outside the historical averages; see [section 35](#35-cross-node-warm-cache-8bcrb-fourth-startup-2026-12-16).
 
 **Latest same-node warm result:** December 16 replacement `9chqj` measured **14.74 s / 3.858391 GiB/s**, with **21.214753 s** complete loading. All recorded model reads used the retained same-node cache; no new uploads or Blob weight-payload reads were recorded. This startup reused section 30's cache, not the December 15 p5pjx cache. See [section 31](#31-same-node-warm-cache-9chqj-replacement-startup-2026-12-16). It remains outside the historical averages.
 
@@ -90,6 +92,7 @@ Averages below retain the **December 12–14 configuration cohort** and are arit
 | **2026-12-16 07:05:09 — cross-node warm cache (8bcrb; unlimited memory/server zero-copy)** | **24 / 24** | **All recorded model reads from the retained NVMe-backed peer on another node; no Blob weight fallback or new uploads; exact NVMe/page-cache split unknown; excluded from historical average** | **25.74 s** | **2.21 GiB/s** | **32.07 s** |
 | **2026-12-16 12:25:15 — cross-node warm cache (replacement 8bcrb; unlimited memory/server zero-copy)** | **24 / 24** | **All recorded model reads from retained peer; unchanged server physical-read accounting supports page-cache service; no Blob weight fallback/new uploads; excluded from historical average** | **25.73 s** | **2.21 GiB/s** | **32.11 s** |
 | **2026-12-16 13:35:46 — cross-node warm cache (third 8bcrb startup; unlimited memory/server zero-copy)** | **24 / 24** | **All recorded model reads from retained peer; unchanged server disk-read accounting supports page-cache service; no Blob weight fallback/new uploads; excluded from historical average** | **25.74 s** | **2.21 GiB/s** | **32.08 s** |
+| **2026-12-16 14:11:58 — cross-node warm cache (fourth 8bcrb startup; unlimited memory/server zero-copy)** | **24 / 24** | **All recorded model reads from retained peer; unchanged server disk-read accounting supports page-cache service; current client periodic flush unavailable; excluded from historical average** | **25.73 s** | **2.21 GiB/s** | **31.96 s** |
 
 All listed startups read the same **61,066,575,656 bytes = 56.87 GiB**, comprising 16 safetensors shards for `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The historical cold and earlier same-node warm rows use `886pj`; the later same-node warm rows use replacement `p8ldp`, `clbjk`, `xgllf`, `p5pjx`, and `9chqj` Pods with new UIDs; the cross-node warm rows use `bfbvx`, `xxskz`, `f9jbs`, `2fvr9`, and `8bcrb`, and the later cold-fill rows use `fbzgx` (cross-node) and `p8ldp` / `clbjk` / `xgllf` / `p5pjx` / `9chqj` (same-node). Each warm startup recorded **7,538 RemoteCache reads and 0 RemoteClient reads**. `RemoteCache` alone does not identify locality: `886pj` and replacement `p8ldp` / `clbjk` / `xgllf` / `p5pjx` / `9chqj` are colocated with their CacheServers, whereas `bfbvx`, `xxskz`, `f9jbs`, `2fvr9`, and `8bcrb` connect to their respective servers from other nodes.
 
@@ -2999,3 +3002,86 @@ All three December 16 peer results remain separate from the historical December 
 ### 34.6 Inspection scope
 
 No cluster mutation, restart, cache clearing, model-payload diagnostic read, inference call or new benchmark was performed. Evidence includes current raw model logs, client counters, retained-server metric/I/O deltas, discovery, mount/cgroup data and before/after Pod snapshots. Sections 3–33 remain historical records. Only sanitized findings are published; credentials, storage account/container identifiers and private raw evidence are excluded.
+
+## 35. Cross-node warm cache: 8bcrb fourth startup (2026-12-16)
+
+### 35.1 Identity and timing
+
+The December 16 14:16 UTC inspection observed a new **`default/qwen3-coder-30b-a3b-instruct-8bcrb-0`**, UID **`2ee0e6bd-fc2d-4279-9136-c7d10ce2d5ed`**, distinct from section 34's UID `8798e19d-7bfc-40f9-b75e-4910fdd6da0a`.
+
+| Boundary / configuration | Observed value |
+|---|---|
+| Pod created | **2026-12-16 14:11:58 UTC** |
+| Main container started / Ready | **14:12:09 / 14:16:00 UTC** |
+| Main-start-to-Ready / creation-to-Ready | **231 / 242 s** |
+| Model node | **`aks-ws6930bf543-18938914-vmss000000`** |
+| CacheServer node | **`aks-wse525cd531-90352675-vmss000000`**, a different node |
+| Retained CacheServer | `kaito-workspace/cache-sample-0`, UID `b7dc438b-68d9-4ce2-9504-f5cf904cf43e`; same container since **02:16:46 UTC** |
+| Runtime | **vLLM 0.34.0** |
+| CacheServer CPU limit / workers | **24 / 24** |
+| CacheServer memory / zero-copy | `memory.max=max`; `CACHESERVER_USE_ZEROCOPY=1` |
+
+Before/after UIDs, specs and container statuses were unchanged; model/cache were Ready with zero main-container restarts. Cache UID/container match the preceding inspection. The observer did not cause this replacement or initiate the existing automatic startup benchmark.
+
+### 35.2 Loading speed
+
+Current raw logs:
+
+```text
+14:13:21.248  Overall time to stream 56.9 GiB of all files to cpu: 25.73s, 2.2 GiB/s
+14:13:21.251  ReadFile serviced stats: TotalReads=7538 TotalBytes=61066575656
+14:13:22.919  Model loading took 56.93 GiB memory and 31.956375 seconds
+```
+
+The current serviced-byte numerator confirms **61,066,575,656 bytes = 56.872680463 GiB**, yielding **56.872680463 / 25.73 = 2.210364573 GiB/s**, rounded to **2.210365 GiB/s**. Complete model loading is **31.956375 s**; subsequent engine initialization is **83.46 s**, including **33.34 s** compilation. Streaming, full loading, engine initialization and Ready latency are different boundaries; do not double-count included intervals. Logical streaming throughput is not physical NVMe or wire bandwidth.
+
+### 35.3 Peer source and the current evidence boundary
+
+```text
+ReadChunk: Total=7538 PrefetchCache=0 RemoteCache=7538 RemoteClient=0 ZeroCopy=7032 SubChunk=361
+```
+
+The client discovered **one server**, `cache-sample-0.cache-sample.kaito-workspace.svc.cluster.local`. The different model/cache nodes plus **7,538 RemoteCache / 0 RemoteClient** reads establish **cross-node peer warm-cache delivery**, not model-local NVMe or recorded Blob weight fallback. The **7,032 zero-copy reads** do not eliminate cross-node transfer.
+
+The retained CacheServer's metrics relative to the preceding section 34 capture are:
+
+| Counter | Previous inspection | Current inspection | Delta |
+|---|---:|---:|---:|
+| Successful cache download requests | 30,440 | 37,994 | **+7,554** |
+| Cache download bytes | 245,945,254,216 | 307,113,993,632 | **+61,168,739,416** |
+| Successful cache upload requests | 7,300 | 7,300 | **0** |
+| Cache upload bytes | 61,066,575,656 | 61,066,575,656 | **0** |
+| Cache occupancy bytes | 61,066,575,656 | 61,066,575,656 | **0** |
+
+**Unlike the preceding captures, the current model log had not yet emitted its periodic `cache_client_*` counter flush.** Thus there is no independently observed current-client 7,554-hit/API-byte total to match against the server. Do not copy previous-run client counters into this run or claim a completed dual-sided periodic-counter match. The current final model-chunk statistics and server download increments, with unchanged uploads/occupancy, nevertheless corroborate peer reuse without new recorded origin filling. The server increment equals prior runs' API volume, but covers a broader observation interval, not a synchronized per-load trace. API requests/bytes differ in scope from model chunks/logical bytes.
+
+The durable origin remains **Azure Blob Storage**, prefix `Qwen/Qwen3-Coder-30B-A3B-Instruct`. The URI is the configured source identifier, not this startup's observed weight-payload path; authentication and metadata requests are not excluded by this conclusion.
+
+### 35.4 Peer page-cache service behind NVMe backing
+
+The peer still mounts **`/dev/nvme0n1[/ssd0]` → `/var/lib/ssd/cacheserver`**, **ext4, `rw,noatime`**, with root `/var/lib/ssd/cacheserver/cache-sample/cache`.
+
+Actual CacheServer **PID 12** `read_bytes` remains **22,958,411,776 bytes**, **zero increase** since the previous capture, while server cache downloads increased by approximately **56.97 GiB**. Current cgroup file-backed memory is **61,073,977,344 bytes (~56.88 GiB)**. At inspection `file_dirty=12,288 bytes` and `file_writeback=0`; process `write_bytes=61,278,359,552`. Therefore this is **not** a claim of no writes or zero total disk activity.
+
+The evidence strongly supports **peer page-cache service**, rather than a complete physical NVMe reread: **peer file page cache → CacheServer → cross-node network → DACS client → RunAI/vLLM**. Process counters across the broader interval do not establish an exact per-request source-byte split, zero I/O on all devices/processes or a network bandwidth ceiling. No isolated zero-copy or memory-limit performance effect is claimed.
+
+### 35.5 Four peer observations and Racer comparison
+
+| Observation | Streaming | Logical throughput | Complete model loading |
+|---|---:|---:|---:|
+| 8bcrb created 07:05:09 ([section 32](#32-cross-node-warm-cache-8bcrb-startup-2026-12-16)) | 25.74 s | 2.209506 GiB/s | 32.065093 s |
+| 8bcrb created 12:25:15 ([section 33](#33-cross-node-warm-cache-8bcrb-replacement-startup-2026-12-16)) | 25.73 s | 2.210365 GiB/s | 32.106287 s |
+| 8bcrb created 13:35:46 ([section 34](#34-cross-node-warm-cache-8bcrb-third-startup-2026-12-16)) | 25.74 s | 2.209506 GiB/s | 32.079839 s |
+| **Current 8bcrb created 14:11:58** | **25.73 s** | **2.210365 GiB/s** | **31.956375 s** |
+| Racer remote warm-NVMe peer reference ([section 29](racer-test-result.md)) | 26.79 s | 2.122907 GiB/s | 33.026847 s |
+
+- The four DACS streams are **25.74 / 25.73 / 25.74 / 25.73 s**: arithmetic mean **25.735 s**, observed range **0.01 s** at reported log precision. This is descriptive repeatability, not statistical proof of long-term stability or a guaranteed rate.
+- Versus the preceding DACS startup: streaming **0.01 s shorter / 0.03885% less time**, throughput **0.03887% higher**, and full loading **0.123464 s shorter**.
+- Versus Racer: streaming **1.06 s shorter / 3.96% less time / 4.12% higher throughput**, and full loading **1.070472 s shorter**. Percentages use unrounded normalized rates.
+- Racer's actual section 29 records **3,732 peer / 40 disk / 92 memory hits**, **96.584% peer by those hit counters**, and **zero observed new origin fills**. This is not a partial-Blob-fallback reference. Those counters are not DACS model-chunk counts or measured source-byte fractions. Racer has remote raw-NVMe physical-read evidence, while this DACS run has strong page-cache-service evidence; different runtimes/cache implementations and sampling boundaries preclude an equal-condition A/B conclusion.
+
+The four December 16 peer observations remain separate from the historical December 12–14 cohort. Historical averages are unchanged; the descriptive four-run mean is not substituted into them.
+
+### 35.6 Inspection scope
+
+No cluster mutation, restart, cache clearing, model-payload diagnostic read, inference call or new benchmark was performed. Evidence includes current raw model logs, retained-server metric/I/O deltas, discovery, mount/cgroup data and before/after Pod snapshots. The absent current client periodic flush is explicitly recorded as a limitation. Sections 3–34 remain historical records. Only sanitized findings are published; credentials, storage account/container identifiers and private raw evidence are excluded.
