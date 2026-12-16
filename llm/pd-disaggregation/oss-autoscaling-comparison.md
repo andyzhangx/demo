@@ -225,6 +225,14 @@ Component 可以通过 `scalingAdapter` 接入 `DynamoGraphDeploymentScalingAdap
 
 Planner 路径不要求再由 HPA 计算同一目标的副本数。不要让 Planner 和另一个 autoscaler 同时控制同一 component。
 
+**Planner 的作用可以理解为 P/D 的容量协调器：决定 prefill 和 decode 各需要多少副本，而不是固定两者的比例。**
+
+- **对 prefill：**根据 prefill 排队负载调整容量；SLA 模式还结合性能模型与 TTFT（首 token 延迟）目标，缓解 prompt 处理和首 token 等待的瓶颈。
+- **对 decode：**根据 decode KV cache 利用率等负载调整容量；SLA 模式还考虑 ITL（相邻 token 延迟）目标，缓解并发生成阶段的压力。
+- **对两者的关系：**可只扩 prefill、只扩 decode，或分别调整两者；P/D 比例随负载变化，并受副本下限与共享 GPU 预算等约束。增加 prefill 不必然增加 decode，也不保证端到端延迟一定改善。
+
+例如，长 prompt 导致 prefill 排队时，可能需要更多 prefill；长输出或并发生成增加时，可能需要更多 decode。具体动作由所选优化模式决定：`throughput`/`latency`/`load` 使用负载阈值，`sla` 才使用 TTFT/ITL 目标；`advisory` 模式只给建议，不实际伸缩。Planner 管容量，逐请求路由和安全 drain 仍是不同职责。
+
 ### 7.1 与两套普通 HPA 的区别
 
 Planner 可以结合当前 engine load、TTFT/ITL 目标、性能模型和工作负载预测，分别计算 P/D 容量，并受全局资源约束限制。
