@@ -1,6 +1,6 @@
 # DACS + RunAI Streamer: Qwen3 30B cold-fill versus warm NVMe-cache throughput
 
-**Latest inspected startup:** `8bcrb`, created **2026-12-16 07:05:09 UTC**, loaded through the retained CacheServer on **another node**: **25.74 s / 2.209506 GiB/s** CPU streaming and **32.065093 s** complete model loading. All **7,538 recorded model chunk reads hit the peer cache**, with **0 Blob-provider payload reads** and **no new cache uploads**; client downloads match server increments exactly. The peer is NVMe-backed with page-cache participation, not a measured pure-disk path. Against Racer's **26.79 s** peer-dominant reference: **3.92% less time / 4.08% higher throughput**, but Racer had partial Blob fallback, so cache coverage differs. See [section 32](#32-cross-node-warm-cache-8bcrb-startup-2026-12-16).
+**Latest inspected startup:** `8bcrb`, created **2026-12-16 07:05:09 UTC**, loaded through the retained CacheServer on **another node**: **25.74 s / 2.209506 GiB/s** CPU streaming and **32.065093 s** complete model loading. All **7,538 recorded model chunk reads hit the peer cache**, with **0 Blob-provider payload reads** and **no new cache uploads**; client downloads match server increments exactly. The peer is NVMe-backed with page-cache participation, not a measured pure-disk path. Against Racer's **26.79 s** peer-dominant reference: **3.92% less time / 4.08% higher throughput**, with different runtimes/cache implementations, so this is not controlled A/B. See [section 32](#32-cross-node-warm-cache-8bcrb-startup-2026-12-16).
 
 **Previous same-node warm startup:** replacement `9chqj`, created **2026-12-16 05:26:18 UTC** with a new Pod UID, reused the retained **same-node NVMe-backed CacheServer**: **14.74 s / 3.858391 GiB/s** CPU streaming and **21.214753 s** complete model loading. All **7,538 recorded model reads hit cache**, with **0 Blob-provider payload reads**; server download deltas match the new client counters exactly and **uploads did not increase**. This is **same-node warm reuse, not a peer or Blob load**. NVMe backing is verified, but process I/O strongly supports page-cache participation, not pure physical NVMe throughput. Against Racer's **18.78 s** same-node warm reference: **21.51% less streaming time / 27.41% higher throughput**, not controlled A/B evidence. See [section 31](#31-same-node-warm-cache-9chqj-replacement-startup-2026-12-16).
 
@@ -2723,7 +2723,7 @@ Evidence consists of current model/server logs, client counters, the retained se
 
 The December 16 12:09 UTC request inspected **`default/qwen3-coder-30b-a3b-instruct-8bcrb-0`**, UID **`5e66e29e-bc78-4ef1-84ec-2d59901a9112`**. This was an already-running startup, not an observer-triggered benchmark.
 
-**Publication correction:** original raw Pod snapshots and logs establish the identity/times below, superseding incorrect UID, model-node, absolute-time and engine-initialization details in the initial chat summary. Streaming **25.74 s**, complete loading **32.065093 s** and peer-source findings remain unchanged. The Racer reference also reports **32.790617 s** complete loading; the earlier chat's **33.094814 s** reference was incorrect. A publication-time read-only check found a **different same-name Pod**, UID `c356fdab-2fb5-41bb-a71d-6dfd0e400b9a`, created **12:25:15 UTC**. That later startup is not the measurement published in this section and is not counted here.
+**Publication correction:** original raw Pod snapshots and logs establish the identity/times below, superseding incorrect UID, model-node, absolute-time and engine-initialization details in the initial chat summary. Streaming **25.74 s**, complete loading **32.065093 s** and peer-source findings remain unchanged. The actual Racer section 29 reports **33.026847 s** complete loading and zero observed origin fills; the initial chat's full-loading reference and partial-Blob-fallback description were incorrect. A publication-time read-only check found a **different same-name Pod**, UID `c356fdab-2fb5-41bb-a71d-6dfd0e400b9a`, created **12:25:15 UTC**. That later startup is not the measurement published in this section and is not counted here.
 
 | Boundary / configuration | Observed value |
 |---|---|
@@ -2798,17 +2798,17 @@ Physical storage reads occurred during that broader interval, and substantial fi
 
 ### 32.5 Racer comparison and earlier DACS observations
 
-Use the [Racer peer-dominant observation](racer-test-result.md#29-cross-node-peer-cache-model1-startup-2026-12-06) as the closest topology reference:
+Use the [Racer peer-dominant observation](racer-test-result.md) as the closest topology reference:
 
 | Observation | Scenario | Streaming | Logical throughput | Complete model loading |
 |---|---|---:|---:|---:|
 | **Current DACS 8bcrb** | **Cross-node peer; all recorded model chunks from cache** | **25.74 s** | **2.209506 GiB/s** | **32.065093 s** |
-| Racer peer reference | Cross-node peer dominant, with Blob fallback | 26.79 s | 2.122907 GiB/s | 32.790617 s |
+| Racer peer reference | Remote warm-NVMe peer dominant; zero observed origin fills | 26.79 s | 2.122907 GiB/s | 33.026847 s |
 | DACS 9chqj replacement ([section 31](#31-same-node-warm-cache-9chqj-replacement-startup-2026-12-16)) | Same-node warm, same retained cache | 14.74 s | 3.858391 GiB/s | 21.214753 s |
 | Earlier DACS 9chqj ([section 30](#30-same-node-cold-fill-9chqj-on-a-new-gpu-node-2026-12-16)) | Blob-dominant cold fill | 43.53 s | 1.306517 GiB/s | 50.424765 s |
 
-- Versus Racer peer: **1.05 s shorter streaming / 3.92% less time / 4.08% higher throughput**; complete loading is **0.725524 s shorter**.
-- **Coverage is not identical:** Racer recorded about **73.9% peer / 26.1% Blob by download-request count** (about **73.6% / 26.4% by bytes**). Current DACS recorded all model chunk reads from cache. These are different counters and coverage conditions, so this is **not a controlled equal-hit-rate A/B test or proof of product-wide superiority**.
+- Versus Racer peer: **1.05 s shorter streaming / 3.92% less time / 4.08% higher throughput**; complete loading is **0.961754 s shorter**.
+- **Attribution and implementation differ:** Racer section 29 records **3,732 peer / 40 disk / 92 memory hits**, with peer hits **96.584% of those hit counters**, and zero observed new origin fills. These are not model-chunk counters or measured byte fractions. Current DACS records all model chunk reads from its remote cache. Different runtimes, cache implementations, nodes and broad-window counters mean this is **not a controlled A/B test or proof of product-wide superiority**.
 - Versus the preceding DACS same-node warm startup: **74.63% more streaming time / 42.74% lower throughput**. Model nodes, timing and physical-read/page-cache state differ, so the entire gap cannot be assigned to pure network overhead.
 - Versus the earlier DACS cold startup: **40.87% less streaming time**, comparing warm peer reuse with Blob-origin fill.
 - Versus the historical DACS cross-node mean **2.0725 GiB/s**: **6.61% higher throughput**, but a different memory/zero-copy configuration cohort. This row remains excluded from the historical **1.31 / 2.37 / 2.07 GiB/s** averages.
