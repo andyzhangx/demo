@@ -256,6 +256,58 @@ Planner 可以结合当前 engine load、TTFT/ITL 目标、性能模型和工作
 
 Autoscaling 决策、workload rollout 与请求 drain 是不同能力。部署时必须分别核对该版本的缩容行为和在途请求/KV transfer 安全性，不能因为存在 Planner 或 `/scale` 就认为缩容一定无损。
 
+### 7.3 与其他项目的 P/D autoscaling：决策架构对比
+
+**核心区别不是能否分别扩 P/D，而是谁协调两个角色、以什么目标作决策。** 本文检查的多数方案为每个角色配置独立控制回路；Dynamo 提供统一 Planner，可结合所选优化模式、性能模型和共享 GPU 预算协调容量。不能概括为“Dynamo 都在智能预测，其他项目只看 CPU”。本节限定于第 2 节版本和已检查路径，不代表各项目所有能力。
+
+| 维度 | Dynamo Planner | 常见角色级 autoscaling 路径 |
+| --- | --- | --- |
+| 决策组织 | 一个 Planner 分别给出 P/D 目标副本数 | P/D 各有独立 policy / 控制回路 |
+| 决策问题 | 在负载、目标延迟和资源约束下如何配置整体容量 | 本角色指标是否超标、需要多少副本 |
+| 输入 | 排队负载、KV 利用率；SLA 模式进一步使用性能模型与 TTFT/ITL | 各角色的 token backlog、KV 利用率、队列长度等，不限于 CPU |
+| P/D 比例 | 可由统一决策框架调整 | 随两个控制回路各自的结果变化，不一定联合优化 |
+| 资源约束 | 角色副本下限、共享 GPU budget 等 | 通常分别配置 min/max；共享预算需要额外协调 |
+| 执行 | 经 component scaling adapter 调整目标，不要求 HPA 再计算一次 | KEDA/HPA 或项目自有 autoscaler，落到角色工作负载 |
+| 运维取舍 | SLA 路径需要性能模型、可靠指标和更多诊断 | 阈值策略通常更容易解释，但仍需校准容量、聚合方式和稳定窗口 |
+
+**各项目的具体边界：**
+
+- **llm-d（第 5 节）：**所检查 token-aware 示例由两套 KEDA/HPA 分别消费 prefill token backlog 和 decode KV 利用率。它已具备推理负载感知，但示例没有统一决定“有限 GPU 应优先分给 P 还是 D”的共享决策层。
+- **KServe（第 4 节）：**角色级 typed scaling API 提供校验和控制器集成，所检查路径交给 KEDA/HPA 决策。存在 `scaling` 字段不等于存在联合 P/D 优化器。
+- **AIBrix（第 8 节）：**Pooled 模式可用角色级 PodAutoscaler，通过 KPA/APA 决策，不能统称为原生 HPA 包装。所检查 P/D 示例仍是角色独立策略；另有 GPU optimizer，但所检查示例针对 Deployment，不能据此宣称已提供可运行的 P/D 联合预算优化配方。
+- **LWS / DisaggregatedSet（第 6 节）：**主要提供工作负载、group 伸缩单位和稳定入口，解决“怎么执行伸缩”，不是独立决定“何时伸缩”的 Planner 算法。
+
+#### 7.3.1 统一预算有什么实际影响？
+
+假设 P/D 共享有限 GPU，prefill 排队增长，同时 decode 也接近容量上限：
+
+```text
+独立控制回路：P 判断需要扩容；D 也判断需要扩容。
+             若无额外协调，两者可能同时申请资源，最终受容量与调度结果限制。
+
+统一 Planner：在共享预算和所选目标下，分别计算 P/D 容量；
+              SLA 模式还可结合性能模型判断配置对 TTFT/ITL 的影响。
+```
+
+这是架构示意，不是实测动作序列。Planner 不保证一定能解决容量不足，也不保证每次获得全局最优解；独立 autoscaler 也可以由额外协调层补上共享预算能力。
+
+#### 7.3.2 并非所有 Planner 模式都使用性能模型优化
+
+| v1.7.1 `optimization_target` | 主要决策方式 |
+| --- | --- |
+| `throughput`（默认） | 排队深度、KV cache 利用率阈值；不要求 SLA 目标或 profiling |
+| `latency` | 更积极的阈值，提前扩容、减少容忍的排队 |
+| `load` | 用户指定 prefill queue token / decode KV 利用率阈值 |
+| `sla` | 结合性能模型，以 TTFT/ITL 为目标；支持预测式与反应式路径 |
+
+前三种更接近角色指标驱动的 autoscaling；**`sla` 才体现性能模型与延迟目标驱动的主要差异**。`advisory` 是另一个控制开关：只输出建议，不实际改变副本数。不同模式不能混为“默认都在预测并保证 SLA”。
+
+#### 7.3.3 对 KAITO 的启示
+
+先把角色独立伸缩做正确：指标、单一副本写入者、上下限、稳定窗口和安全缩容；有共享 GPU 预算、联合容量分配或 TTFT/ITL 优化需求时，再评估 Planner 层。接入新决策器时须明确转交 ownership，不能与原有 autoscaler 同时写同一目标。
+
+**`CRD field vs annotation` 是配置接口问题；`Planner vs 独立 autoscaler` 是决策架构问题。** 选择 typed `scaling` 既不等于实现了 Planner，也不妨碍未来引入统一决策层。
+
 来源：
 
 - [Dynamo v1.7.1 P/D + Planner 示例](https://github.com/ai-dynamo/dynamo/blob/v1.7.1/examples/backends/vllm/deploy/disagg_planner.yaml)
