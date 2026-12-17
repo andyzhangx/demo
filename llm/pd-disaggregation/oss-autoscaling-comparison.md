@@ -1,6 +1,6 @@
 # OSS 项目的 Prefill/Decode 分离 Autoscaling 对比
 
-调研日期：**2026-12-14**；AIBrix 与官方示例索引补充于 **2026-12-15**；KAITO PR #2503 的 CRD field / annotation 详细分析补充于 **2026-12-16**。
+调研日期：**2026-12-14**；AIBrix 与官方示例索引补充于 **2026-12-15**；KAITO PR #2503 的 CRD field / annotation 详细分析补充于 **2026-12-16**；P/D 固定比例与动态配比的研究及公开测试补充于 **2026-12-17**。
 
 本文对比 KServe、llm-d、Kubernetes LeaderWorkerSet/DisaggregatedSet、NVIDIA Dynamo 和 AIBrix 的 P/D autoscaling API、指标、伸缩目标与控制权，并讨论对 KAITO MultiRoleInference（MRI）的参考意义。
 
@@ -504,6 +504,110 @@ P/D 独立伸缩的价值正是可以随负载改变容量配比，而非永远�
 - [llm-d token-aware autoscaling 指南（固定提交）](https://github.com/llm-d/llm-d/blob/b47cd4652ad74b44184abc66682cd346ee5fffcf/guides/workload-autoscaling/keda-epp-token-aware/README.md)：说明未缓存 prompt tokens 的 prefill 信号、decode KV cache 占用信号，以及必须沿真实 P/D 路径（含 KV transfer）校准吞吐；不提供通用最优 P:D 比例。
 
 上述候选比例、容量平衡推导及压测清单是基于这些机制的工程建议；本文未执行性能测试，不能把它们当作已验证的性能结论。
+
+### 11.5 固定比例还是动态比例：区分三种策略
+
+**补充调研日期：2026-12-17。以下引用的是论文和项目公布的实验，不是本文作者执行的新测试。**
+
+“固定部署”“固定比例扩缩容”和“动态比例扩缩容”不是同一件事：
+
+| 策略 | 总容量是否变化 | P:D 是否变化 | 适用定位 |
+| --- | --- | --- | --- |
+| 固定 P、D 副本数 | 否 | 否 | 静态性能基线 |
+| 固定比例、成组扩缩容 | 是 | 否，或因整数取整近似保持 | 请求分布稳定、主要只有 RPS 变化时的简单基线 |
+| P、D 分别扩缩容 | 是 | 可以变化，但不要求每次变化 | ISL/OSL 分布、缓存命中率或阶段瓶颈变化时更灵活 |
+
+建议把 `P(t)`、`D(t)` 作为两个受约束的整数控制变量，P:D 是两者的结果，而不是所有负载下必须保持的常量。固定比例仍可作为特定模型、硬件、请求分布及 SLO 下经过 profiling 的合理基线；**动态比例并不保证在所有场景下更优**，启动延迟、模型重载、缓存损失和控制振荡可能抵消收益。
+
+“分别伸缩”也不等于互不协调：必须同时考虑共享 GPU 预算、Ready 容量、KV transfer、在途请求与安全缩容。实现上不必一开始就增加复杂的最优比例求解器；角色级负载信号即可使比例随需求变化，性能模型优化可作为后续阶段。
+
+### 11.6 Dynamo：公开的固定配置与动态 Planner 对照测试
+
+**来源：**[Dynamo v1.7.1 SLA Planner Load Test（固定提交）](https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/tests/manual/README.md#instructions-for-end-to-end-perf-tests)。该 README 同时提供部署 YAML、负载生成和 AIPerf 命令。
+
+#### 11.6.1 性能测试配置与项目公布的结果
+
+模型为 `nvidia/Llama-3.1-8B-Instruct-FP8`，硬件为 H200；对照包括：
+
+| 配置 | 原文定位 |
+| --- | --- |
+| 固定 `3P1D`，各角色 TP1，共 4 GPU | Inefficient P/D ratio |
+| 固定 `2P2D`，各角色 TP1，共 4 GPU | Best static deployment，限该测试场景 |
+| 固定 `1P1D`，各角色 TP2，共 4 GPU | Inefficient parallelization mapping |
+| SLA Planner | 运行时调整 P、D 副本数，总 GPU 使用量可以变化 |
+
+文档中的负载生成命令设置 ISL/OSL 为 `3000/300` tokens，请求速率在 `5–45 requests/s` 间周期变化，周期 `600s`，总时长 `1800s`。AIPerf goodput 门槛为 TTFT `200ms`、ITL `10ms`。
+
+**项目公布：相对该场景的最佳静态部署 `2P2D`，Planner 的 goodput 提高 52%，goodput/GPU 提高 29%。** 原文结果表对应行：
+
+> Best static deployment | 52% | 29%
+
+这里 goodput 指满足指定延迟要求的有效吞吐，不是只统计完成请求数的总吞吐；`goodput/GPU` 沿用项目指标名称，不据此推导云账单节省比例。
+
+**证据边界：**该对比同时包含总容量伸缩和角色容量分配的变化；ISL/OSL 固定，主要变化的是 RPS。它支持“动态容量管理可以优于固定部署”，但**不是固定比例成组 autoscaler 与动态比例 autoscaler 的隔离对照**，不能把 52%/29% 全部归因于 P:D 比例变化，也不能把 `2P2D` 当作其他模型或负载的通用最佳比例。
+
+#### 11.6.2 单独验证比例变化的 E2E 测试
+
+同一文档的 [Scaling Tests](https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/tests/manual/README.md#scaling-tests) 另外定义了一个 Prefill 瓶颈场景：
+
+```text
+硬件：H200；ISL/OSL：4000/150 tokens
+阶段 1：8 requests/s，90s，保持 1P1D
+阶段 2：18 requests/s，120s，验证扩到 2P1D
+阶段之间设有 30s transition delay
+```
+
+这是“仅扩 Prefill，而不同比例扩 Decode”的功能性 E2E 测试场景，不是动态比例收益的性能对照结果。不要将其参数与上一节的性能实验混用。
+
+**可靠性限制：**该版本 README 还注明，Planner 缩容时部分请求可能报错并导致 AIPerf 卡住；不能只引用性能收益而省略缩容可靠性问题。以上均为项目公开资料，本文未在自己的集群复现或验证当前版本是否仍存在该问题。
+
+### 11.7 Splitwise：工作负载改变后的弹性 P/D 资源调配
+
+**来源：**[Splitwise: Efficient Generative LLM Inference Using Phase Splitting](https://arxiv.org/abs/2311.18677)（ISCA 2024）；以下具体机制及数字引用 [arXiv v1 正文 §IV、§V-A、§V-E / Figure 19](https://arxiv.org/html/2311.18677v1)，避免混用论文版本。
+
+Splitwise 除了 Prompt/Prefill pool 和 Token/Decode pool，还维护可以承担两种阶段任务的 mixed pool。原文说明该池：
+
+> “grows and shrinks dynamically ... based on the request rates and distributions of input and output tokens.”
+
+即调整依据不仅包括 RPS，也包括输入和输出长度分布。§V-E / Figure 19 将**对话负载放到为代码负载优化的集群上**，测试配置与工作负载不匹配时的表现：
+
+- 同构的 Splitwise-AA、Splitwise-HH，通过 mixed-pool 调度适应新负载；论文报告未出现吞吐或延迟影响。
+- 使用异构硬件或不同功率配置的 Splitwise-HA、Splitwise-HHcap，相比为对话负载专门优化的配置，出现约 **7% 吞吐下降**。
+
+这支持“特定 workload 下选好的资源配比不一定适用于另一个 workload，弹性角色调配可缓解不匹配”，但不是“动态 Kubernetes autoscaler 普遍优于固定比例”的直接证明。
+
+**实验与执行边界：**论文有 DGX-A100/H100 实机测量，但上述集群级设计评估使用实机性能数据驱动的离散事件仿真，不能写成大规模 Kubernetes 在线扩缩容实测。Mixed pool 主要是已加载模型的资源之间进行任务调配，不等同于启动新 Pod/节点；正式重新分配机器角色可能涉及不同 TP/PP 配置下的模型重载，论文举例可能需要约 5 分钟，因此这类操作较少执行。不能把 mixed-pool 切换的低延迟推广成 GPU 扩容没有冷启动成本。
+
+### 11.8 DistServe：按工作负载和 SLO 选择两阶段配置
+
+**来源：**[DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving（OSDI 2024）](https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin)；机制和实验可参阅 [arXiv v1 正文 §4、§6](https://arxiv.org/html/2401.09670v1)。
+
+DistServe 根据请求负载、TTFT/TPOT SLO 和网络条件，分别配置 Prefill/Decode 的资源与模型并行方式，以优化每 GPU 的 goodput；实验覆盖 chatbot、code completion、summarization 等场景。
+
+它适合支持第 11.1–11.3 节的“按给定模型、硬件、负载与 SLO 做 profiling 和配置搜索”，**不能把相对 colocated serving 的收益解释成动态比例相对固定比例 autoscaling 的收益**。离线选配比、在线请求调度和在线扩缩容是三个不同层次。
+
+### 11.9 建议的公平对照测试：隔离动态比例的收益
+
+以下是建议用于 KAITO 的实验设计，**不是已经执行或验证的结果**：
+
+| 组别 | 策略 | 回答的问题 |
+| --- | --- | --- |
+| A | 固定 P、D 副本数 | 静态部署基线 |
+| B | 固定 P:D 比例，但总容量可扩缩 | 普通成组 autoscaling 有多少收益？ |
+| C | P、D 分别扩缩，允许比例变化 | 动态配比相对 B 是否有额外收益？ |
+
+**B 对 C 才最直接回答“固定比例还是动态比例”。** 对 B 应先在明确的校准负载上选择合理比例，再用独立测试 trace 评估；不要故意选择失衡比例，也不要使用测试未来信息替某个方案选最优配置。各组保持相同模型、精度、各角色硬件/TP 配置、路由、SLO 与最大 GPU 预算，并记录实际 GPU 使用量随时间的变化；B/C 的观测窗口、启动条件、伸缩速率限制和缩容稳定窗口应尽量一致。
+
+建议至少覆盖：
+
+1. **RPS 不变，ISL/OSL 分布切换：**从长输入短输出切换到短输入长输出，观察容量是否从 P 向 D 调整。这最直接暴露固定比例对 workload mix 的适应问题。
+2. **ISL/OSL 分布不变，RPS 阶梯或周期变化：**区分总容量伸缩与比例变化的收益。
+3. **Prefix-cache 命中率变化：**在路由和缓存条件可解释的情况下，验证原始输入长度与实际 Prefill 计算量的差异。
+4. **缩容时仍有长输出请求：**验证 drain、在途请求完成、错误率及 KV 状态处理，不只验证副本数下降。
+
+记录 TTFT/ITL 的 P95/P99、SLO 达标率、goodput、**每 GPU-hour 完成的 SLO 合格请求数**、错误/拒绝率、扩容至 Ready 的耗时、伸缩次数与振荡。每个场景应重复运行并报告离散程度，不能仅以一次峰值或平均吞吐作结论。还可补充一个**固定总 GPU 数、只改变 P/D 分配**的实验，以进一步隔离角色资源分配的影响；如果 P/D 每副本 GPU 数不同，要按实际资源占用约束，而不是固定 `P + D`。
+
+**综合结论：**固定比例适合稳定负载下经过 profiling 的简单基线，动态比例适合负载组成和阶段瓶颈会变化的场景。现有论文与开源测试支持“不锁死比例、允许角色容量独立调整”的设计方向，但不提供跨模型、硬件和负载通用的收益保证；应以 B/C 对照和安全缩容测试决定是否值得引入更复杂的控制逻辑。
 
 ## 12. KAITO PR #2503：Typed CRD Field 与 Annotation 的详细取舍
 
