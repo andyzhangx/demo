@@ -1,6 +1,8 @@
 # DACS + RunAI Streamer: Qwen3 30B cold-fill versus warm NVMe-cache throughput
 
-**Latest inspected startup:** `2xx66`, created **2026-12-17 08:43:31 UTC**, main container started **08:57:54 UTC**: **45.59 s / 1.247481 GiB/s** CPU streaming and **52.148135 s** complete model loading. **7,297 of 7,538 model chunks used the Blob provider (96.803% by count)**; **241** hit the sole same-node CacheServer. The cache started empty and received **61,066,575,656 bytes** of uploads. NVMe backing is verified, but process/cgroup physical-read accounting is **zero**, supporting cold-fill writes and page-cache service for the small cache-hit component—not warm NVMe reads or cross-node peer delivery. See [section 36](#36-same-node-cold-fill-2xx66-with-a-newly-empty-cacheserver-2026-12-17).
+**Latest inspected startup:** the replacement `2xx66` Pod, created **2026-12-17 09:37:19 UTC**, main started **09:37:35 UTC** (UID `618d2652-375b-4fde-9a6e-a76990fcc6af`), streamed in **14.01 s / 4.059435 GiB/s**, with **20.271614 s** complete loading. This is **same-node warm reuse** of the retained CacheServer, not the preceding cold startup of the same Pod name: all **7,538** final model chunks hit `RemoteCache`, with **0 `RemoteClient` / 0 PrefetchCache**, **7,032 ZeroCopy**, and no cross-node peer. Actual CacheServer process physical-read accounting rose by **86.14 MiB** across a broader interval while serving approximately **56.97 GiB** of additional download payload, strongly supporting page-cache service rather than pure NVMe reads. See [section 37](#37-same-node-warm-reuse-replacement-2xx66-with-retained-cache-2026-12-17).
+
+**Previous cold startup:** `2xx66`, created **2026-12-17 08:43:31 UTC**, main container started **08:57:54 UTC**: **45.59 s / 1.247481 GiB/s** CPU streaming and **52.148135 s** complete model loading. **7,297 of 7,538 model chunks used the Blob provider (96.803% by count)**; **241** hit the sole same-node CacheServer. The cache started empty and received **61,066,575,656 bytes** of uploads. NVMe backing is verified, but process/cgroup physical-read accounting is **zero**, supporting cold-fill writes and page-cache service for the small cache-hit component—not warm NVMe reads or cross-node peer delivery. See [section 36](#36-same-node-cold-fill-2xx66-with-a-newly-empty-cacheserver-2026-12-17).
 
 **Previous cross-node warm startup:** fourth observed cross-node `8bcrb` startup, created **2026-12-16 14:11:58 UTC**: **25.73 s / 2.210365 GiB/s** CPU streaming and **31.956375 s** complete model loading. All **7,538 recorded model chunk reads hit the retained remote peer**; no recorded Blob weight fallback or new server uploads. Server process `read_bytes` is unchanged, strongly supporting **peer page-cache service behind NVMe backing**. The current client periodic counter flush was not yet present, so no independent dual-sided API-counter match is claimed. Four peer streams measured **25.74 / 25.73 / 25.74 / 25.73 s** (mean **25.735 s**, range **0.01 s**, not a statistical guarantee). See [section 35](#35-cross-node-warm-cache-8bcrb-fourth-startup-2026-12-16).
 
@@ -40,7 +42,7 @@ This report includes only DACS startup observations in which the CacheServer was
 
 **Latest cross-node warm result:** December 16 `8bcrb`, created **14:11:58 UTC**, measured **25.73 s / 2.210365 GiB/s**, with **31.956375 s** complete loading. All recorded model reads used the retained peer; unchanged server disk-read accounting strongly supports page-cache service. Current client periodic counters were not yet available; final model-read statistics and server increments establish the source evidence. Four peer streams measured **25.74 / 25.73 / 25.74 / 25.73 s**, outside the historical averages; see [section 35](#35-cross-node-warm-cache-8bcrb-fourth-startup-2026-12-16).
 
-**Latest same-node warm result:** December 16 replacement `9chqj` measured **14.74 s / 3.858391 GiB/s**, with **21.214753 s** complete loading. All recorded model reads used the retained same-node cache; no new uploads or Blob weight-payload reads were recorded. This startup reused section 30's cache, not the December 15 p5pjx cache. See [section 31](#31-same-node-warm-cache-9chqj-replacement-startup-2026-12-16). It remains outside the historical averages.
+**Latest same-node warm result:** December 17 replacement `2xx66`: **14.01 s / 4.059435 GiB/s**, the fastest observed same-node warm startup in this report, with **20.271614 s** complete loading. Compared with Racer's selected **18.78 s / 3.028364 GiB/s** warm result, this is **25.40% less streaming time / 34.05% higher logical throughput**; it is a separate historical observation, not controlled A/B or a pure NVMe-bandwidth comparison. The new-configuration same-node warm mean now includes **nine startups** and is **17.41 s / 3.37 GiB/s**, with **24.00 s** complete loading. See [section 37](#37-same-node-warm-reuse-replacement-2xx66-with-retained-cache-2026-12-17).
 
 **Latest cold result:** December 17 `2xx66` measured **45.59 s / 1.247481 GiB/s**, with **52.148135 s** complete loading. An initially empty same-node cache, Blob-dominant chunk counters and matching full-model-sized upload totals establish cold fill. Against Racer's **40.70 s** origin-fill reference: **12.01% more streaming time / 10.73% lower throughput**, not controlled A/B. It is included in the separate **three-startup new-configuration cold mean**, not the historical average. See [section 36](#36-same-node-cold-fill-2xx66-with-a-newly-empty-cacheserver-2026-12-17).
 
@@ -50,7 +52,7 @@ This report includes only DACS startup observations in which the CacheServer was
 
 The existing **Average** rows retain the **December 12–14 configuration cohort** and its original calculation: arithmetic means of the listed logical throughput values, rounded half up to two decimal places. The historical cold-cache average excludes the first 1-CPU / 8-worker startup (0.49 GiB/s). These historical means remain **1.31 / 2.37 / 2.07 GiB/s** for cold / same-node warm / cross-node warm.
 
-**New-configuration averages, added 2026-12-17:** the last row of each table separately summarizes the **December 15–17** startups with **24 CPU / 24 workers, unlimited CacheServer memory (`memoryLimitMB: 0`) and server zero-copy configured (`CACHESERVER_USE_ZEROCOPY=1`)**. The three groups contain **3 cold, 8 same-node warm and 4 cross-node warm startups**, respectively. They are **not merged into the historical averages**. Configuration does not establish an isolated zero-copy benefit; the cold startups recorded client `ZeroCopy=0`.
+**New-configuration averages, added 2026-12-17:** the last row of each table separately summarizes the **December 15–17** startups with **24 CPU / 24 workers, unlimited CacheServer memory (`memoryLimitMB: 0`) and server zero-copy configured (`CACHESERVER_USE_ZEROCOPY=1`)**. The three groups contain **3 cold, 9 same-node warm and 4 cross-node warm startups**, respectively. They are **not merged into the historical averages**. Configuration does not establish an isolated zero-copy benefit; the cold startups recorded client `ZeroCopy=0`.
 
 ### Cold cache
 
@@ -87,9 +89,10 @@ The existing **Average** rows retain the **December 12–14 configuration cohort
 | **2026-12-15 14:21:26 — same-node warm cache (sixth replacement p5pjx; same new configuration)** | **24 / 24** | **All recorded model reads from the same retained same-node NVMe-backed cache; no Blob-provider reads or new cache uploads; excluded from historical average** | **15.16 s** | **3.75 GiB/s** | **21.89 s** |
 | **2026-12-15 14:38:04 — same-node warm cache (seventh replacement p5pjx; same new configuration)** | **24 / 24** | **All recorded model reads from the same retained same-node NVMe-backed cache; no Blob-provider payload reads or new cache uploads; excluded from historical average** | **15.51 s** | **3.67 GiB/s** | **22.34 s** |
 | **2026-12-16 05:26:18 — same-node warm cache (replacement 9chqj; unlimited memory/server zero-copy)** | **24 / 24** | **All recorded model reads from retained same-node NVMe-backed cache, with evidence of page-cache service; no Blob payload fallback or new uploads; excluded from historical average** | **14.74 s** | **3.86 GiB/s** | **21.21 s** |
-| **New-configuration average (Dec 15–16; 8 startups)** | **24 / 24** | Same-node warm reuse; new configuration only; NVMe-backed with page-cache participation | **17.83 s** | **3.28 GiB/s** | **24.47 s** |
+| **2026-12-17 09:37:19 — replacement same-node warm reuse (2xx66; new UID, retained CacheServer)** | **24 / 24** | **Same-node warm: all 7,538 chunks hit cache, 0 RemoteClient; NVMe-backed with strong page-cache evidence, some accounted physical reads; no cross-node peer** | **14.01 s** | **4.059435 GiB/s** | **20.271614 s** |
+| **New-configuration average (Dec 15–17; 9 startups)** | **24 / 24** | Same-node warm reuse; new configuration only; NVMe-backed with page-cache participation | **17.41 s** | **3.37 GiB/s** | **24.00 s** |
 
-**New same-node warm-cohort scope:** the seven December 15 `p5pjx` replacement startups in sections 23–29, plus the December 16 `9chqj` replacement in section 31. The seven `p5pjx` loads reused one retained CacheServer; `9chqj` used a different node/cache instance with the same listed settings. This is a startup-weighted descriptive mean (**7 + 1 observations**), not an equal-weight average of the two server instances or eight independently reset trials. No fast or slow new-cohort observation was discarded.
+**New same-node warm-cohort scope:** the seven December 15 `p5pjx` replacement startups in sections 23–29, the December 16 `9chqj` replacement in section 31, and the December 17 `2xx66` replacement in section 37. The seven `p5pjx` loads reused one retained CacheServer; `9chqj` and `2xx66` each used another retained server/node with the same listed settings. This is a startup-weighted descriptive mean (**7 + 1 + 1 observations**), not an equal-weight average of the three server instances or nine independently reset trials. No fast or slow new-cohort observation was discarded, including the first **3.99 GiB/s** sample.
 
 ### Cross-node warm cache
 
@@ -108,9 +111,9 @@ The existing **Average** rows retain the **December 12–14 configuration cohort
 
 **New cross-node warm-cohort scope:** the four distinct December 16 `8bcrb` Pod startups in sections 32–35 (07:05:09, 12:25:15, 13:35:46 and 14:11:58 UTC), all using the retained peer CacheServer. The unrounded mean streaming time is **25.735 s**, displayed as **25.74 s**. Repeated inspections of the same Pod UID are not additional samples; the historical `bfbvx` / `xxskz` / `f9jbs` / `2fvr9` rows are excluded.
 
-**How the new averages are calculated:** each distinct startup receives equal weight. For logical model size `B = 61,066,575,656 bytes`, streaming duration `t_i` and complete-loading duration `L_i`, use `mean_streaming = sum(t_i) / n`, `mean_throughput = sum(B / 2^30 / t_i) / n`, and `mean_full_loading = sum(L_i) / n`. The calculation uses the logged streaming durations and the full-precision complete-loading durations in sections 22–36, not the already-rounded summary-table rates/times; only the final means are rounded half up to two decimals. The unrounded throughput means are approximately **1.289354 / 3.283762 / 2.209935 GiB/s**, respectively.
+**How the new averages are calculated:** each distinct startup receives equal weight. For logical model size `B = 61,066,575,656 bytes`, streaming duration `t_i` and complete-loading duration `L_i`, use `mean_streaming = sum(t_i) / n`, `mean_throughput = sum(B / 2^30 / t_i) / n`, and `mean_full_loading = sum(L_i) / n`. The calculation uses the logged streaming durations and the full-precision complete-loading durations in sections 22–37, not the already-rounded summary-table rates/times; only the final means are rounded half up to two decimals. The unrounded throughput means are approximately **1.289354 / 3.369948 / 2.209935 GiB/s**, respectively.
 
-An arithmetic mean of per-startup rates is **not** `B / 2^30 / mean_streaming` (equivalently, total bytes divided by total streaming time). For example, the eight same-node warm rates average **3.28 GiB/s**, while their aggregate bytes/time rate is **3.19 GiB/s**; the table deliberately reports the former. Streaming is included within complete loading, so the two time averages must not be added.
+An arithmetic mean of per-startup rates is **not** `B / 2^30 / mean_streaming` (equivalently, total bytes divided by total streaming time). For example, the nine same-node warm rates average **3.37 GiB/s**, while their aggregate bytes/time rate is **3.27 GiB/s**; the table deliberately reports the former. Streaming is included within complete loading, so the two time averages must not be added.
 
 **Interpretation:** these are descriptive averages of the observed new-configuration startups, not guaranteed steady-state performance, a controlled before/after experiment, or proof of the separate effects of unlimited memory and server zero-copy. Nodes, retained cache state and page-cache residency differ; repeat loads sharing a cache are not statistically independent controlled trials. The warm figures are logical application-level throughput from NVMe-backed caches with page-cache participation, **not pure physical NVMe or wire bandwidth**.
 
@@ -3210,3 +3213,110 @@ Section 1's new-configuration cold mean now includes **three** startups: section
 ### 36.6 Inspection scope
 
 Read-only Kubernetes metadata/log retrieval, local model-index and cache-file metadata, process/cgroup and mount inspection, and local metrics reads only. No cluster mutation, restart, cache clearing, model-payload diagnostic download, inference call or new benchmark was performed. Before/after Pod and container identities were stable. Original sections 2–35 remain unchanged. Only this sanitized report is published; kubeconfig, credentials, Blob account/container identifiers and raw private evidence are excluded.
+
+## 37. Same-node warm reuse: replacement 2xx66 with retained cache (2026-12-17)
+
+### 37.1 A new Pod startup, not the preceding cold load
+
+**This is same-node warm-cache reuse: 14.01 s / 4.059435 GiB/s CPU streaming and 20.271614 s complete model loading.** The Pod name is unchanged from section 36, but the UID and main-container start time are different. The CacheServer is the retained instance populated by that preceding cold startup. This section documents the startup inspected for the **2026-12-17 09:44 UTC** request; publication does not imply another load or a fresh runtime inspection at publication time.
+
+| Item | Observed value |
+| --- | --- |
+| Model Pod | `default/qwen3-coder-30b-a3b-instruct-2xx66-0` |
+| Current model Pod UID | **`618d2652-375b-4fde-9a6e-a76990fcc6af`** |
+| Previous cold-start UID, section 36 | `b9e78130-42b7-49da-870a-b972dffc8cfc` — a different startup |
+| Pod creation / main-container start | **2026-12-17 09:37:19 / 09:37:35 UTC** |
+| Ready transition / restart count | **09:41:22 UTC / 0** |
+| Retained CacheServer | `kaito-workspace/cache-sample-0`, UID **`22b1fdd7-a300-46d2-a055-cc58ea6c23bc`**, main started **08:56:02 UTC**, restart count **0** |
+| Placement | Both on **`aks-ws3990175d5-12387939-vmss000000`** |
+| Runtime and cache settings | **vLLM 0.34.0**; **24-CPU quota / 24-worker pool**, `memory.max=max`, server `CACHESERVER_USE_ZEROCOPY=1` |
+
+Before/after inspection snapshots preserve both Pod UIDs, full Pod specs and container statuses; both remained Ready without restarts. The observer did not cause the Pod replacement or trigger a benchmark.
+
+### 37.2 Loading speed from current-container logs
+
+```text
+2026-12-17T09:38:34.255950835Z  Overall time to stream 56.9 GiB of all files to cpu: 14.01s, 4.1 GiB/s
+2026-12-17T09:38:35.974731036Z  Model loading took 56.93 GiB memory and 20.271614 seconds
+```
+
+The current client's final ReadFile serviced-byte counter is **61,066,575,656 bytes**, independently matching the retained logical model-file size. Use this file volume rather than the rounded **56.9 GiB** display or the separate **56.93 GiB memory** field:
+
+```text
+Logical model-file volume = 61,066,575,656 / 2^30 = 56.8726804629 GiB
+Logical CPU-streaming throughput = 56.8726804629 / 14.01
+                                = 4.059434723 GiB/s
+```
+
+| Phase | Duration | Scope |
+| --- | ---: | --- |
+| RunAI CPU streaming | **14.01 s** | Logical application-level throughput, not physical NVMe or wire bandwidth |
+| Complete model loading | **20.271614 s** | Includes streaming; do not add the two durations |
+| Engine initialization | **84.22 s** | Includes **33.18 s** compilation; do not add compilation again |
+| Main-container start → Ready | **227 s (3m47s)** | Includes other startup work beyond loading and compilation |
+| Pod creation → Ready | **243 s (4m03s)** | Includes 16 seconds before the main container started |
+
+Streaming time has 0.01-second log precision; extra calculated rate digits do not imply additional measurement precision.
+
+### 37.3 Model payload source: all recorded chunks hit the same-node cache
+
+The current model client reports:
+
+```text
+ReadChunk: Total=7538 PrefetchCache=0 RemoteCache=7538 RemoteClient=0 ZeroCopy=7032 SubChunk=361
+```
+
+All **7,538** final model chunk reads used `RemoteCache`, with **0 `RemoteClient` / 0 PrefetchCache**: no Blob-provider model payload fallback is recorded. Discovery resolves a single CacheServer on the **same node**. `RemoteCache` means RPC access and does not imply a cross-node peer. `ZeroCopy=7032` and `SubChunk=361` are separate path classifications, not additional exclusive source counts.
+
+Server counters compared with the preceding cold inspection's **09:24:32 UTC** capture:
+
+| CacheServer counter | Before | Current | Delta |
+| --- | ---: | ---: | ---: |
+| Successful downloads | **241** | **7,795** | **+7,554** |
+| Download bytes | **1,358,399,936** | **62,527,139,352** | **+61,168,739,416** |
+| Successful uploads | **7,300** | **7,300** | **0** |
+| Uploaded bytes | **61,066,575,656** | **61,066,575,656** | **0** |
+| Cache occupancy | **61,066,575,656 bytes** | **61,066,575,656 bytes** | **0** |
+
+Chunk-file modification times remain in the preceding cold-fill window, approximately **08:58:39–08:59:25 UTC**, rather than the current load window. Together, current model counters, same-node topology and unchanged uploads/content support reuse of the retained cache, not a second origin fill.
+
+**Counter limitation:** the current model log still had no periodic `cache_client_*` API flush at the final inspection. Therefore, this report does **not** claim an independent current-client API match for the server's **7,554 downloads / 61,168,739,416 bytes**. The server comparison interval is wider than this one load. API operation counts/bytes and final logical model chunk counts/bytes also differ in scope, so their difference is not a cache-miss or extra-model-size estimate.
+
+### 37.4 NVMe-backed files, strong page-cache evidence, some accounted physical reads
+
+The active mount remains **`/dev/nvme0n1[/ssd0]` → `/var/lib/ssd/cacheserver`**, ext4, with cache root `/var/lib/ssd/cacheserver/cache-sample/cache`. It proves NVMe backing, not that every model byte was read from the physical drive.
+
+- Actual CacheServer **PID 12** `read_bytes` increased from **0** in the preceding inspection to **90,320,896 bytes = 86.137 MiB** in this inspection.
+- Before metadata diagnostics, the NVMe cgroup `rbytes` matched **90,320,896 bytes**. Thus there were some accounted physical reads; this is **not a zero-read observation** like the previous cold inspection.
+- The cache served approximately **56.97 GiB** of additional successful download payload across the broader comparison interval, far more than that accounted read volume.
+- Post-load `memory.stat file` was **37,272,776,704 bytes ≈ 34.71 GiB**. This is a file-backed-memory snapshot, not proof of initial model residency or a per-model memory-hit percentage.
+- A later metadata-only diagnostic scan increased cgroup NVMe read accounting by **233,472 bytes** while PID 12 `read_bytes` remained unchanged. Do not attribute those diagnostic reads to model loading.
+
+The evidence strongly supports **page-cache service for the warm load, with a small amount of accounted physical reading**, not a full model reread from NVMe. The broad process/cgroup observation window is not a per-request block trace: it cannot establish the exact model memory/disk split, prove all physical reads belonged to this model, or justify a precise percentage such as “99.85% memory hit.”
+
+Accordingly, **4.059435 GiB/s is end-to-end logical throughput from an NVMe-backed cache with substantial page-cache participation**, not pure NVMe device bandwidth. Server zero-copy is enabled and current client `ZeroCopy=7032` is observed, but this test does not isolate a causal zero-copy benefit. No CPU-throttling evidence was found in the inspection; that alone does not establish a bottleneck or explain variation across prior runs.
+
+### 37.5 Same-scenario Racer comparison and historical context
+
+The [Racer reference](racer-test-result.md#summary) was checked at demo master **`f6b526acec669dace807e603186d8d3d59971cee`**. Its selected **same-node warm** result is the appropriate scenario reference; the cold and peer-warm results have different source/topology conditions.
+
+| Observation | Scenario | Streaming | Logical throughput | Complete model loading |
+| --- | --- | ---: | ---: | ---: |
+| **Current DACS 2xx66 replacement, Dec 17** | **Same-node warm, strong page-cache evidence** | **14.01 s** | **4.059435 GiB/s** | **20.271614 s** |
+| Racer selected reference | Same-node warm, raw NVMe + memory | 18.78 s | 3.028364 GiB/s | 25.076916 s |
+| DACS p5pjx, section 23 | Previous fastest same-node warm observation | 14.25 s | 3.991065 GiB/s | 20.722869 s |
+| Previous 2xx66 UID, section 36 | Same-node Blob-dominant cold fill | 45.59 s | 1.247481 GiB/s | 52.148135 s |
+
+- Versus Racer same-node warm: **4.77 s less streaming time / 25.40% time reduction**, **34.05% higher logical throughput**, and **4.805302 s less complete loading time**.
+- Versus the previous fastest DACS warm observation: **0.24 s / 1.68% less streaming time**, **1.71% higher throughput**; this small difference is not a demonstrated repeatable improvement or outlier diagnosis.
+- Versus the preceding cold startup: **31.58 s / 69.27% less streaming time**, approximately **3.2541×** the logical throughput. This contrasts **cold versus warm cache state**, not an optimization under identical conditions.
+
+These are historical observations, not a controlled product A/B or a guarantee of stable performance. Hardware/runtime, cache residency and load conditions are not matched. Retaining fast and slow warm observations is necessary unless a documented, independent exclusion criterion applies.
+
+### 37.6 Updated warm mean and inspection scope
+
+Section 1's new-configuration same-node warm cohort now has **nine** startups: sections **23–29 / 31 / 37**. Equal-startup arithmetic means, rounded only at the end, are **17.41 s streaming / 3.37 GiB/s logical throughput / 24.00 s complete loading**. Unrounded means are **17.405555… s / 3.369948013 GiB/s / 24.001812… s**.
+
+This is startup weighting across **seven p5pjx observations plus one 9chqj plus one 2xx66**, not equal weighting of the three retained CacheServer instances or nine independently reset trials. Total logical bytes divided by total streaming time would instead give **3.27 GiB/s**; the table uses the **arithmetic mean of the nine per-startup rates**. The **3.99 GiB/s** first warm observation is retained. Historical December 12–14 averages, the three-startup new cold mean and the four-startup cross-node warm mean remain unchanged.
+
+Inspection was read-only: Kubernetes metadata/log retrieval, local cache-file metadata, process/cgroup and mount inspection, and local cache metrics reads. No cluster mutation, restart, cache clearing, model-payload diagnostic download, inference call or new benchmark was performed. Original sections 2–36 remain unchanged. Only sanitized findings are published; kubeconfig, credentials, Blob account/container identifiers and raw private evidence are excluded.
