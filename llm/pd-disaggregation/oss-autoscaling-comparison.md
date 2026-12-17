@@ -43,6 +43,60 @@
 | NVIDIA Dynamo | DGD prefill/decode components；Planner 包含角色参数和全局约束 | 专用 Planner；也提供外部 autoscaler 接口 | 每个 component 的 scaling adapter，落到相应工作负载 |
 | AIBrix | 每个角色独立 PodAutoscaler，`scaleTargetRef` + `subTargetSelector.roleName` | 角色级使用 AIBrix KPA/APA；通用目标另有原生 HPA 包装路径 | Pooled：StormService 模板中对应 role 的 replicas；Replica：整个 StormService 的 RoleSet 副本 |
 
+### 3.1 哪些是固定比例 autoscaling，哪些是角色级 autoscaling？
+
+**分类补充日期：2026-12-17。** 以下限定于第 2 节记录的版本及本文检查的模式/示例，不按项目名称一刀切，也不代表本文已部署验证。
+
+| 项目 / 模式 | 分类 | P/D 如何变化 | 详细依据 |
+| --- | --- | --- | --- |
+| **KServe LLMInferenceService** | **角色级 autoscaler** | P、D 分别配置 scaling，交给各自的 KEDA/HPA；不强制维持比例 | 第 4 节 API 与 P/D 独立伸缩 e2e 测试源码 |
+| **llm-d 的 token-aware P/D 示例** | **角色级 autoscaler** | 两个独立 ScaledObject；P 看 token backlog，D 看 KV cache 占用，各自调整副本 | 第 5 节官方指南与两个 ScaledObject manifests |
+| **NVIDIA Dynamo Planner** | **统一协调的角色级伸缩** | 一个 Planner 分别给出 P、D 目标副本数，可以只扩一侧；不是固定比例，也不是两个独立 HPA | 第 7 节 Planner、配置参考与 component scaling adapter |
+| **AIBrix StormService：Pooled** | **角色级 autoscaler** | P、D 各自 PodAutoscaler，通过 KPA/APA 修改对应 role 的 replicas | 第 8.1–8.2 节控制路径与 Pooled 示例 |
+| **AIBrix StormService：Replica** | **固定组成、成组 autoscaling** | 调整整个 RoleSet 的副本数；组内 P/D 配置不变时，总 P:D 保持不变 | 第 8.1 节 `workload_scale.go` 的实际写入字段 |
+| **DisaggregatedSet：External role scaling** | **提供角色级伸缩入口，不是指标决策算法** | 外部 HPA/KEDA 通过 RoleScaler 调整某个 role；所检查路径要求 `spec.slices: 1` | 第 6.2 节 RoleScaler 与 autoscaling 文档 |
+| **独立 LeaderWorkerSet** | **不能直接归为 P/D 固定比例或角色级算法** | 按 leader-worker group 伸缩；Leader/Worker 不等于 Prefill/Decode，具体策略由外部 autoscaler 决定 | 第 6.1 节 LWS 伸缩单位与外部 HPA 入口 |
+
+### 3.2 固定比例的明确例子：AIBrix Replica 模式
+
+这里扩的是**完整 RoleSet**，不是单独修改某个角色的副本数。假设模板内固定包含 1 个 P 实例和 2 个 D 实例：
+
+```text
+RoleSet replicas = 1 → 1P + 2D
+RoleSet replicas = 2 → 2P + 4D
+RoleSet replicas = 3 → 3P + 6D
+```
+
+这是机制示意，不是实测配置。只要每个 RoleSet 的角色组成不变，期望总容量的 **P:D 始终为 1:2**；rollout、故障或就绪速度差异期间，实际 Ready 容量不一定瞬时符合该比例。这里的实例单位沿用第 11.2 节定义，不应直接等同于单 Pod 或 GPU。
+
+即使提供 `subTargetSelector.roleName`，该模式实际写入的仍是 `StormService.spec.replicas`。因此，**指标来自某个 role，不等于伸缩目标就是该 role**。不要为 P、D 配置两个实际上争写这一字段的 autoscaler。对应固定版本源码见第 8 节来源中的 `workload_scale.go`。
+
+### 3.3 角色级不等于独立决策，统一决策也不等于固定比例
+
+KServe、llm-d 与 AIBrix Pooled 的所检查路径允许以下容量变化，而不要求同步增加另一侧：
+
+```text
+初始           → 2P + 2D
+P 压力增加后   → 3P + 2D
+D 压力增加后   → 3P + 4D
+```
+
+这些数字只是说明可独立调整的目标状态，不是实际策略在任意负载下保证采取的动作。三者的决策器分别是 KEDA/HPA、KEDA/HPA 和 AIBrix KPA/APA；角色级控制本身不保证已经协调共享 GPU 预算或联合优化端到端 SLO。
+
+Dynamo 则应单独归为**协调式角色级伸缩**：
+
+```text
+P/D 负载 + 所选优化目标 + 资源约束
+                  ↓
+               Planner
+                  ↓
+        分别给出 P、D 目标副本数
+```
+
+**统一的是决策框架，不是强制维持 P:D 比例。** 具体行为仍取决于 Planner 模式；并非所有模式都使用 SLA 性能模型，`advisory` 模式也不实际执行伸缩，详见第 7.3.2 节。
+
+**分类结论：**本文主要 P/D autoscaling 路径都允许角色级调整；明确的固定组成成组扩缩例子是 **AIBrix Replica 模式**。第 11 节讨论的“固定比例 autoscaler”主要是值得保留的比较基线，不代表 KServe、llm-d 或 Dynamo 默认采用这种策略。LWS 的 group 伸缩是工作负载执行单位，不能因“成组”二字就把它等同于固定 P:D 比例。以上是实现/示例的分类，不是性能优劣排名或运行验证结果。
+
 ## 4. KServe：Typed Scaling 和互斥校验
 
 ### 4.1 API 按角色区分，但不是 roles 数组
