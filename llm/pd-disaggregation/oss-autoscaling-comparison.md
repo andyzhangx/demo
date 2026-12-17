@@ -513,6 +513,8 @@ MRI 侧还需要避免 schema/admission 在存在 scaling 时自动填入 `repli
 
 这些只是扩大候选搜索范围的方向性建议。输入/输出 token 数的比例不能直接换算成 P/D 副本比例；高 prefix-cache 命中率也可能让“长输入”不再对应高 prefill 计算量。
 
+**工程实现依据：**[llm-d 官方 Token-Aware Autoscaling 示例（How it works，固定提交）](https://github.com/llm-d/llm-d/blob/b47cd4652ad74b44184abc66682cd346ee5fffcf/guides/workload-autoscaling/keda-epp-token-aware/README.md#how-it-works)为 P/D 分离部署配置各自的 KEDA `ScaledObject`，使 Prefill 和 Decode 独立扩缩容。其 Prefill 信号是 EPP 的未完成预填充、未缓存输入 token 积压量 `llm_d_epp_inflight_tokens`，除以实测 `peakPrefillThroughput` 后按可容忍的积压时间扩缩；Decode 信号则是 vLLM 的 KV cache 占用率 `vllm:kv_cache_usage_perc`。这支持“按两阶段各自的工作量与容量压力调整资源”的工程方向，**不是分别按输入/输出 token 速率直接扩缩，也不是仅凭单次请求长度决定副本数**。该示例不证明上表 `2:1`、`4:1`、`1:2`、`1:4` 等候选比例最优，也不意味着输入偏重必然 `P>D`、输出偏重必然 `D>P`。
+
 ### 11.2 先统一计数单位：完整副本 / 并行组，不是 Pod 或 GPU
 
 这里 `P:D` 指能完成对应阶段的**完整服务副本（模型并行组）数量**，与第 6 节的 group 语义一致。一个副本可能包含多个 Pod/GPU；P、D 还可以使用不同的 tensor parallelism（TP）配置。
