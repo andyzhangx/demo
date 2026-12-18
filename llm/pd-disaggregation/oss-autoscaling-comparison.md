@@ -889,3 +889,193 @@ Option #3 的建议边界：
 - [Base MRI CRD：与 defaulting/admission 区分核对](https://github.com/kaito-project/kaito/blob/ff847a914529b0a1a37c5b2667df1abb1d0a648c/config/crd/bases/kaito.sh_multiroleinferences.yaml)
 
 上述结论限定于记录的版本。前文其他项目的 typed API、独立策略资源与 Planner 说明的是多种设计选择，并不构成“所有 OSS 项目必须使用同一种 API 布局”的证据。
+
+## 13. KAITO PR #2503：Coordinated 模式与实现路径
+
+### 13.1 范围与核心结论
+
+**补充日期：2026-12-18。** 本节基于 [PR #2503](https://github.com/kaito-project/kaito/pull/2503) 的固定 head [`0201c89701bedd811ad6c06513d68598d723a66c`](https://github.com/andyzhangx/kaito/blob/0201c89701bedd811ad6c06513d68598d723a66c/docs/proposals/20261103-role-aware-pd-autoscaling.md#phase-2-coordinated-scaling)，补充第 11.10–11.12 节的协调式角色扩缩容建议。第 12 节保留其原有版本依据，本节不将两个版本混为同一代码快照。
+
+**该 PR 在本次检查时仍是仅修改文档的设计提案；Coordinated 是 Phase 2 follow-up，不是已经实现或发布的功能。** 以下架构、约束和安全要求来自提案；第 13.8 节的开发拆分属于实施建议。具体副本计算公式、步长、时间参数和 status 字段仍需设计与测试。本文没有部署 controller、执行 GPU/扩缩容测试或修改 KAITO 运行时代码。
+
+**Coordinated 的核心：P/D 仍然可以分别扩缩容，但由一个 coordinator 联合决定两边的目标副本数，再由唯一的 scaling executor 执行。** 它不是固定 P:D 比例，也不是让两个 HPA 各自运行后再由第三个控制器修正副本数。
+
+```text
+Independent：两套角色级控制环
+  Prefill 指标 → Prefill HPA → P replicas
+  Decode  指标 → Decode  HPA → D replicas
+
+Coordinated：同一套角色策略 + 跨角色决策层 + 唯一执行器
+  P/D 指标与运行状态 → coordinator → (targetP, targetD)
+                                  → scaling executor → 两个 child /scale
+```
+
+一个 replica 是一个 **Workspace**，可能跨多个 GPU/节点；不能直接按单 Pod 或单 GPU 解释。
+
+### 13.2 为什么要协调，而不是只运行两个独立 HPA？
+
+P/D 是有上下游依赖的推理链：`请求 → Prefill → KV transfer → Decode → 输出 token`。某个角色的指标变差，并不总能通过增加该角色解决：
+
+- Prefill 排队可能来自自身算力不足，也可能来自 Decode 接收能力不足、路由、admission 或 KV transfer 的影响；TTFT/queue time 单独不能完成瓶颈归因。
+- 上次新增的 Workspace 可能仍在启动；若只看持续高负载，每次轮询继续增加 desired，会重复申请尚未生效的容量。
+- 两边同时看到短暂低负载并一起缩容，可能使整条链的容量下降过快。
+
+Coordinated 在每个 role 的本地建议之上，加入跨角色约束、等待和执行顺序。
+
+| 对比项 | Independent | Coordinated |
+| --- | --- | --- |
+| 决策范围 | 每个 role 独立决策 | 同时观察 P/D 候选和运行状态 |
+| 用户策略 | 各自的 `roles[].scaling` | 复用相同的 role 策略，不另造顶层策略 |
+| 副本写入者 | 各自的 HPA | 对两个 child 负责的唯一 executor |
+| 跨角色处理 | 没有统一的成对决策路径 | 结合 readiness、Pending、有效的反压信号及在途操作约束候选 |
+| P:D 比例 | 不固定 | **同样不固定**，不要求成对等比例扩容 |
+
+例如 `(P=2,D=4) → (3,4)` 是合法决策，不必变成 `(3,6)`。这是状态处理示例，不是推荐比例、默认扩容步长或性能测试结果。
+
+### 13.3 用户配置：只增加模式选择，复用角色策略
+
+下面是**提案中的结构片段，不是当前可直接部署的完整 manifest**；其他工作负载必需字段省略，阈值仅为示意，不是推荐默认值：
+
+```yaml
+spec:
+  scaling:
+    mode: Coordinated
+  roles:
+  - type: prefill
+    scaling:
+      minReplicas: 1
+      maxReplicas: 8
+      metric:
+        name: vllm:num_requests_waiting
+        type: Gauge
+        scaleUpThreshold: 8
+        scaleDownThreshold: 1
+  - type: decode
+    scaling:
+      minReplicas: 2
+      maxReplicas: 16
+      metric:
+        name: vllm:num_requests_running
+        type: Gauge
+        scaleUpThreshold: 24
+        scaleDownThreshold: 4
+```
+
+配置约束：
+
+- 顶层 `spec.scaling` 只选择 `Independent | Coordinated`；bounds、metric、threshold 和 window 仍全部来自 `roles[].scaling`，不增加第二套配置来源或优先级。
+- 初版要求恰好支持的 Prefill/Decode pair，两个角色都具有完整合法 policy，且都省略 `replicas`；不能一边 Coordinated，另一边固定副本或独立 HPA。
+- 两种模式均要求 autoscaled role 的 `replicas` 在 admission/defaulting 和持久化后仍为 nil；MRI workload reconciler 不得覆盖自动伸缩目标。
+- mode 省略或为 `Independent` 时保持 Phase 1 行为。mode 本身不会给没有 policy 的 role 开启自动伸缩；仅删除 mode 也不等于关闭 role autoscaling。
+- bounds 必须满足 `1 <= minReplicas <= maxReplicas`；每个 role 一个受支持的 Gauge/Histogram metric，有限非负阈值且 down < up。Histogram window 若提供，必须是正整数秒；Gauge 拒绝 window。
+- 不完整 P/D policy、显式 replicas、竞争的 MRI annotation policy 或外部副本写入者应在可检测时拒绝 admission，否则阻塞激活并报告冲突，不能静默回退或抢占。
+
+### 13.4 实现分层：采集、快照、决策与执行
+
+```text
+MRI role policies + P/D child identities
+  → 共享只读 collection / cache / aggregation
+  → 校验后的 P/D snapshot + readiness / Pending / 在途操作
+  → coordinator：本地候选 → 协调后的 (targetP, targetD) plan
+  → scaling executor：ownership / bounds / readiness / drain 检查
+  → P、D child InferenceSet /scale
+  → Workspaces
+```
+
+**A. 复用采集聚合，不复用两个活跃 HPA。** 现有 `keda-kaito-scaler` 的 `pkg/metricsource`、`MetricCache`、`pkg/aggregator` 是可复用基础，但不是已经稳定的跨控制器 API。可抽取为有版本定义的只读共享接口，或定义独立只读 collector 服务的 snapshot contract。需要解除采集生命周期和发现机制对 ScaledObject 存在性的依赖：Coordinated 激活后，相应 managed ScaledObject/HPA 不存在时仍必须持续采集。
+
+仅有 KEDA `GetMetrics` 返回值不足以表达完整协调快照，不能为了拿指标而保留仍可写副本数的 HPA。Independent 路径继续使用既有 child annotation → ScaledObject/KEDA/HPA；Coordinated 使用 parent role policy 与绑定的 child identity 进行只读采集，不增加 InferenceSet policy schema 或上游 KEDA API。
+
+**B. 保持指标含义，不暗中替换用户策略。** Gauge 保留现有聚合方式；Histogram 使用有效窗口内的 **`Δsum / Δcount`**，不是 P95/P99。省略 `metricCacheWindow` 时保留现有默认行为，提案记录当前为 300 秒。必须显式处理 counter reset、无观测、贡献者缺失及不完整窗口。
+
+**C. 快照不仅是两个数。** 应绑定 MRI UID/generation、两个 child UID、metric policy revision 和观测时间，并包含窗口起止、成功/预期 Workspace 覆盖率、desired/Ready/Pending 和在途 action 标识。限制新鲜度与 P/D 采样时间差；策略或数据源变化时丢弃不兼容缓存，重新积累有效窗口，重启后不能把不完整窗口解释成低负载。
+
+初版遵循 **all-or-hold**：任一角色所需快照无效、过期或不完整，不生成新的 scaling plan。缺失值是 unknown，不是零。已经开始的 drain 必须由其执行状态机完成或安全中止，不能因为暂停新决策而遗忘。额外的反压/归因信号也必须明确来源和有效性，不能伪造缺失信号。
+
+### 13.5 coordinator 如何形成联合决策？
+
+先根据每个 role 自己的 policy 生成候选，再做跨角色协调：
+
+```text
+超过上阈值                         → expansion candidate
+持续低于下阈值，且满足稳定窗口       → contraction candidate
+其他情况                           → hold
+
+两个本地候选 + readiness / Pending / 有效反压 / 在途操作
+  → 约束、推迟或安排候选顺序
+  → 有界且会过期的联合计划，或报告 hold 原因
+```
+
+| 场景 | 提案要求的协调行为 |
+| --- | --- |
+| P 有扩容候选，D 有余量，且无待完成的 P 扩容 | 可以只扩 P，不强制按固定比例扩 D |
+| P 排队高，但有效信号表明瓶颈是 D admission/backpressure | 暂缓 P；只有 D 自身配置指标也支持扩容时，才安排先扩 D |
+| P desired=3、Ready=2，上次新增容量仍 Pending | 不因同一个持续排队信号就继续请求第 4、5 个副本 |
+| P/D 都产生缩容候选 | 初版避免同时缩两边，分步执行并重新评估 |
+| 一边扩、一边缩 | 明确定义冲突处理规则，不机械同时执行两条建议 |
+
+跨角色信号只能约束、推迟或排序候选，不能忽略用户配置的 metric，替换成硬编码指标。
+
+**复用 collector 和阈值，不等于自动复现 HPA 算法。** 具体目标副本计算、归一化、步长上限、迟滞、稳定窗口和速率限制，需要抽取或明确规定并测试。相同观测与 policy 应产生相同本地候选；协调器是最终计划发生差异的显式来源。候选不保证立即执行，必须说明为什么被 hold 或限制。
+
+### 13.6 executor：单一写入者、部分失败恢复与安全缩容
+
+coordinator 只决策，不直接写副本；MRI workload reconciler 也不能同时写这些 child 的 desired。即便部署在同一个 controller 进程里，也应保持调谐、决策、执行分层。
+
+**计划的逻辑内容**包括 plan ID、MRI UID/generation、policy revision、两个 child UID、观测到的 desired、目标 `(targetP,targetD)`、原因和过期时间；这些不是已经定义好的 CRD status 字段。应在 status 中保存足够执行状态以支持重启恢复，不把运行观测写进 spec。
+
+executor 在每次写入前重新检查 ownership、identity、计划新鲜度、bounds、action state 和相应安全条件。请求容量只有 Ready 后才算可用；unschedulable 必须可见，不能无界增加 desired。
+
+**两个 child 的 `/scale` 写入不是原子事务。** 若 P 成功而 D 失败，要记录部分完成、幂等调谐，并在执行剩余动作前重新评估条件。不能重放过期计划，也不能盲目回滚已经承载流量的容量。generation、policy、child identity 或 ownership 变化都应使旧计划失效；即使用户把 max 调到低于当前 desired，也必须安全缩容，而不是直接删除。
+
+**安全缩容必须保证“被 drain 的就是最终被删除的 Workspace”：**
+
+```text
+选定 Workspace
+  → Router / Endpoint Picker 停止给它分配新请求
+  → 确认已有请求及 KV transfer 完成
+  → 复核缩容仍然需要
+  → 与 InferenceSet controller 协作，删除这个已排空的 Workspace
+```
+
+仅把 `/scale` 从 4 改为 3，并不保证底层删除的是刚才排空的对象。若无法强制关联 target selection、drain 和 removal，就必须阻塞 downscale 并报告原因；unknown、stale 或 timeout 不是 drain 成功。Router / Endpoint Picker 不写副本数。
+
+executor 不直接创建/删除节点、供应 GPU、改变 tensor/pipeline parallelism，也不接管外部 autoscaler 资源；基础设施扩容仍由其他机制满足调度需求。
+
+### 13.7 模式切换必须是可验证的 ownership 交接
+
+**Independent → Coordinated：**
+
+1. 校验两边 policy 和 controller 兼容性。
+2. 阻止 MRI/scaler 在切换期间自动创建或重建 managed ScaledObject/HPA；不保留活跃的 MRI-managed auto-provision gate。
+3. 只退役该 MRI 拥有的 managed policy/resources，确认旧 HPA 副本写入路径已停止；保留无关 metadata，不删除或接管 manual/external autoscaler。
+4. 保留当前副本数，获取 executor 对两个 child 的 ownership；不要重置到 minReplicas。
+5. 只读快照有效后才开始协调；无法确认旧写入者停止或 ownership 时，保持激活阻塞。
+
+**Coordinated → Independent：**停止新计划，等待在途写入停止，完成或安全取消 drain，先释放 executor ownership，再按相同 `roles[].scaling` 恢复 annotation projection 和 managed HPA。目标策略/controller 不可用时报告阻塞并保留安全容量，不同时启用两个写入者，也不虚构固定副本数。
+
+**Leader election/lease 本身不能阻止 HPA 写入；修改 mode 也不等于完成交接。** 需要可验证、可重启恢复的状态协议。降级到不支持 Coordinated 的版本前，必须由兼容 controller 完成交接到 Independent 或显式固定副本；依赖未知字段被裁剪不是安全降级。
+
+### 13.8 建议的开发拆分与验证清单
+
+以下是基于提案的**实施建议，不是已完成的开发进度**：
+
+1. **先完成 Phase 1 基础。** 实现 typed role policy、ownership-aware defaulting、child metadata annotation 投射及 MRI-child scaler 集成，保留 standalone 行为。
+2. **抽取只读指标层。** 明确 snapshot contract 和生命周期；回归验证同样输入下 Independent/Coordinated 的 Gauge/Histogram 聚合一致。
+3. **实现可独立测试的决策模块。** 输入有效快照，输出本地候选和联合计划；不直接操作 Kubernetes API。明确步长、稳定窗口、速率限制、计划时效及 Pending 失败/超时处理。
+4. **实现 executor 与交接状态机。** 覆盖唯一写入者、计划失效、Pending 去重、两次写入部分成功、冲突重试和重启恢复；状态区分 target、scheduled、Ready，并给出 hold/blocked 原因。
+5. **先验证扩容，再开放缩容。** targeted drain/removal 未打通或验证前保持 downscale 阻塞，不能用普通 `/scale` 降值代替安全排空证明。
+6. **做同策略对比测试。** Independent/Coordinated 使用同样 role policy、硬件和 workload，覆盖非对称压力、下游反压、慢启动、采样丢失、counter reset、过期计划、在途策略修改、控制器重启及双向模式切换。
+
+建议最终联合观测 TTFT/ITL 分位数、SLO 达标率、错误率、GPU-hour、扩容至 Ready 时间及伸缩振荡；Histogram policy 的窗口均值不等于这些分位数。API 设计本身不能证明性能提升，本文也未得到 Coordinated 相对 Independent 的实测收益。
+
+**总结：Independent 是两套角色级控制环；Coordinated 是相同角色策略上的跨角色决策层与唯一执行器。新增工程工作主要是联合决策、可验证的控制权交接和可恢复的安全执行，而不只是增加一个 YAML mode。**
+
+### 13.9 固定版本依据
+
+- [KAITO PR #2503，Coordinated Phase 2 提案（固定 head `0201c897`）](https://github.com/andyzhangx/kaito/blob/0201c89701bedd811ad6c06513d68598d723a66c/docs/proposals/20261103-role-aware-pd-autoscaling.md#phase-2-coordinated-scaling)
+- [提案引用的 scaler metricsource（`a85699d6`）](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/metricsource)
+- [提案引用的 MetricCache（`a85699d6`）](https://github.com/kaito-project/keda-kaito-scaler/blob/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/scaler/metric_cache.go)
+- [提案引用的 aggregator（`a85699d6`）](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/aggregator)
+
+以上 scaler 链接是提案给出的实现参考，不代表已完成共享接口抽取或 Coordinated 集成。
