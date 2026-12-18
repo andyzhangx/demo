@@ -325,3 +325,266 @@ P/D role 标签、runtime ConfigMap、NIXL 配置、decode routing sidecar、Inf
 最小可交付范围是：指定一个 GPU SKU，MRI 自动新建并独占管理一台节点，所有 role 的 Workspace 按明确 GPU 配额运行，MRI 统一控制副本数和容量，禁止无预算 surge，并统一执行节点替换和回收。
 
 已有 accelerator partition 可以减少资源生成方面的工作，但 Workspace 级节点归属、readiness、升级、drift 和 GC 不能原样复用。完成代码和真实 GPU 验证之前，本方案只是一份设计，不能视为已支持功能或性能结论。
+
+## 13. 分阶段落地：先 InferenceSet 单节点，再 MRI 共享单节点
+
+本章补充前文的具体工程实施路线。**前文描述最终的 MRI 单节点能力；开发与交付顺序调整为先实现独立 InferenceSet，再扩展到 MRI，以下阶段划分以本章为准。** 第一阶段本身就是可独立交付和验证的能力，不需要等待 P/D 路由集成。
+
+本章仍基于开头固定的 KAITO 源码快照。所有新增 API、内部类型、接口和伪代码都是设计建议，不是已实现字段或可直接部署的配置；没有执行以下 GPU 测试。
+
+### 13.1 两个阶段与核心原则
+
+**Phase 1：一个 InferenceSet 的所有 Workspace 只能运行在一台自动新建的 GPU 节点上。**
+
+```text
+InferenceSet [allocation owner]
+├── 自动创建并管理一台新 GPU Node
+├── Workspace 0 ──┐
+├── Workspace 1 ──┼── 共同消费这台节点，各自申请独立 GPU
+└── Workspace 2 ──┘
+```
+
+**Phase 2：MRI 的所有 InferenceSet 及其所有 Workspace 共用一台自动新建的 GPU 节点。**
+
+```text
+MRI [allocation owner]
+├── 一份 allocation → 一台新 GPU Node
+├── Prefill InferenceSet [consumer]
+│   └── Prefill Workspaces ──┐
+└── Decode InferenceSet [consumer]
+    └── Decode Workspaces ──┴── 共同消费父 MRI 的 allocation
+```
+
+第一阶段就区分“谁管理节点”和“谁使用节点”。不要把共享能力写死成 InferenceSet 专属，也不要选择一个 Workspace 充当其他 Workspace 的节点 owner。
+
+这里的两阶段是开发顺序，不要求把已运行的 InferenceSet-owned 节点在线转交给 MRI。第一版允许通过重建进入另一种模式，避免节点所有权迁移带来的双重管理和清理竞态。
+
+### 13.2 Phase 1 API：复用 template.resource
+
+建议在 InferenceSet 增加 spec.placement.mode=SingleNode，SKU 和每副本 GPU 数继续使用已有 template.resource 字段，避免再引入一套配置来源。
+
+**以下示例包含拟新增字段，不能在当前 CRD 上直接 apply。**
+
+```yaml
+apiVersion: kaito.sh/v1beta1
+kind: InferenceSet
+metadata:
+  name: single-node-inference
+spec:
+  replicas: 3
+  placement:
+    mode: SingleNode
+  selector:
+    matchLabels:
+      app: single-node-inference
+  template:
+    resource:
+      instanceType: <8-GPU-SKU>
+      partition:
+        mode: accelerator
+        count: 2
+    inference:
+      preset:
+        name: meta-llama/Llama-3.1-8B-Instruct
+        presetOptions:
+          modelAccessSecret: hf-token
+```
+
+这个例子申请一台 8-GPU 节点，创建三个 Workspace，每个使用两张完整 GPU，总需求为 6 GPU。
+
+第一阶段校验规则：
+
+- placement 未设置且没有父级 allocation 引用时，行为与现有实现完全相同。
+- SingleNode 必须使用已适配的自动供给后端，指定 SKU、正整数 per-Workspace GPU count，并显式设置 replicas；不以 BYO 替代“新建节点”。
+- 创建后 placement、SKU、partition 先按不可变处理；replicas 可以在统一预算内调整。
+- 不支持单张 GPU 共享、跨节点模型并行、独立 HPA 或无预算 surge。
+- 单个模型必须能放入其 Workspace 的 GPU 配额；仅有整机总显存充足不算满足要求。
+
+### 13.3 先抽象 allocation manager，不强制新增 CRD
+
+建议新增一个后端无关的内部包，例如 internal/nodeallocation。类型示意如下，省略具体状态、错误及 API 类型定义；**这不是可直接编译的 Go 补丁**。
+
+```go
+type AllocationRequest struct {
+    Owner        AllocationOwner // kind, namespace, name, UID
+    AllocationID string
+    InstanceType string
+}
+
+type Manager interface {
+    Ensure(ctx context.Context, req AllocationRequest) (AllocationState, error)
+    Observe(ctx context.Context, ref AllocationReference) (AllocationState, error)
+    Delete(ctx context.Context, ref AllocationReference) error
+}
+```
+
+第一版把 allocation identity、后端资源引用、节点引用和状态保存在 owner.status 中，不强制新增 CRD。owner 在 Phase 1 是 InferenceSet，在 Phase 2 可以是 MRI。
+
+约束：
+
+- 只有 allocation owner 的协调流程调用 Ensure/Delete；Workspace 或继承父级 allocation 的 InferenceSet 只能查询和消费。
+- Azure 后端管理一个 NodeClaim；Karpenter 后端管理一个 static NodePool，replicas=1。具体 drift、过期和替换仍需符合第 8 节的单节点契约。
+- allocation identity 先持久化，再创建外部资源。使用确定性资源身份、owner UID 核对和冲突处理，不能仅凭 list 后不存在就创建。
+- 不复用匹配用户标签的现有节点，不将“本 Workspace 在一个节点内运行”解释成“再创建一个节点”。
+- 现有 Workspace-centric NodeProvisioner 接口可以保留；共享 allocation manager 是新增路径，不要求第一次提交就重构所有旧调用。
+
+### 13.4 InferenceSet reconcile：先分配，再启动消费者
+
+入口是 [internal/controller/inferenceset/inferenceset_controller.go](https://github.com/kaito-project/kaito/blob/45a07b2067bd57eb234c10979fec3a18a977fa5f/internal/controller/inferenceset/inferenceset_controller.go)。在现有 reconcile 中增加受控分支，旧模式原样保留。
+
+```text
+处理删除：如本对象是 owner，进入共享分配 finalizer
+  → 判定运行模式
+      ├── 原有模式：执行原有 reconcile
+      ├── 继承父级分配：验证引用，进入消费者流程（Phase 2）
+      └── SingleNode owner：
+          持久化 finalizer 与 allocation identity
+            → 校验目标容量
+            → Ensure allocation
+            → Observe Node Ready / device plugin / GPU allocatable
+            → 创建或更新 Workspace，传递 allocation 引用
+            → 汇总 allocation 和推理状态
+```
+
+等待通过 watch/requeue 实现，不阻塞 reconcile。finalizer 必须在创建云节点资源之前持久化；失败重试、控制器重启和节点创建中的状态都要可恢复。
+
+容量检查分两层：
+
+1. Admission / 创建前按 SKU 检查 replicas × partition.count，以及模型和运行时约束。
+2. 新节点就绪后按实际 allocatable 和系统开销再次确认，再允许启动目标消费者。
+
+新节点尚不存在时不能依赖 Node discovery 才允许创建 InferenceSet。运行期间收到超容量目标时，保留已有健康实例并报告原因，不通过创建第二台节点补足。
+
+### 13.5 在 Workspace 构造入口传递受控引用
+
+当前已有 [internal/inferenceset/inferenceset.go](https://github.com/kaito-project/kaito/blob/45a07b2067bd57eb234c10979fec3a18a977fa5f/internal/inferenceset/inferenceset.go) 中的 NewWorkspaceFromInferenceSet；它是透传共享分配引用的直接入口。
+
+建议在 Workspace.resource 增加如下受管字段。此处是内部投影示意，不是让用户手工创建引用：
+
+```yaml
+resource:
+  instanceType: <8-GPU-SKU>
+  partition:
+    mode: accelerator
+    count: 2
+  nodeAllocationRef:
+    ownerKind: InferenceSet
+    ownerName: single-node-inference
+    ownerUID: <owner-uid>
+    allocationID: <allocation-id>
+```
+
+创建时核对 namespace、完整 owner chain、owner UID、allocation identity 和受管 SKU。不能仅凭一个 label 或一个可随意填写的引用，就允许任意 Workspace 使用其他对象的节点。
+
+节点 selector 使用共同的 allocation identity，替代 Workspace 独占节点条件；不能继续把 InferenceSet 的 workload selector 回退为节点 selector。Workspace 标签、服务发现标签和后续 P/D role 标签保留在工作负载上。
+
+该引用也必须进入后续更新、漂移检查和恢复路径，不能只在首次创建 Workspace 时处理一次。
+
+### 13.6 Workspace consumer 路径与 accelerator 校验
+
+Workspace reconcile 按是否存在经过校验的 allocation 引用选择路径：
+
+| 操作 | 原有模式 | 受管共享消费者模式 |
+| --- | --- | --- |
+| 查询节点 | 使用现有 Workspace selector | 解析 allocation 当前节点 |
+| 生成推理 Pod | 原有资源配置 | allocation selector + per-Workspace GPU 配额 |
+| 创建节点 | 原有 provisioner 行为 | 禁止，由 allocation owner 创建 |
+| 缩容、drift、替换节点 | 原有路径 | 禁止，由 allocation owner 协调 |
+| 删除 Workspace | 原有 GC | 只清理自身消费者，不删除共享节点 |
+| readiness | 原有逻辑 | 同时检查共享节点状态与自身推理状态 |
+
+重点修改 internal/controller/workspace/workspace_gc_finalizer.go，避免共享消费者执行原有 DeleteNodes。选择器、ready-node counting、GPUConfig 获取、NodeCountLimit / TargetNodeCount 和 InferenceSet 写入的节点数量注解也需要审核，不能把一个共享节点按 Workspace 数量重复计作供给目标。
+
+校验涉及 api/v1beta1/inferenceset_validation.go、api/v1beta1/workspace_validation.go 和 [Workspace webhook](https://github.com/kaito-project/kaito/blob/45a07b2067bd57eb234c10979fec3a18a977fa5f/internal/webhook/workspace/webhooks.go)：
+
+- 提取“managed SingleNode + accelerator”公共校验，而不是删除全局 BYO 限制。
+- InferenceSet admission 根据自己的模式、SKU、partition 校验，不要求未创建的子 Workspace 已有父链。
+- 子 Workspace admission 验证实际 owner chain 和 allocation 引用，再使用相同资源约束。
+- 不使用全局 bypass 或禁用 webhook 来绕过约束，也不连带放开 MIG。
+- 保持 partition.count → 每实例有效 GPUConfig → 模型估算 / 并行度 / GPU requests 的一致性，不能只修改 Pod 的 GPU limit。
+
+### 13.7 Phase 1 必须一起交付的预算、升级和回收
+
+基本预算：
+
+```text
+目标 GPU 需求 = InferenceSet.replicas × 每个 Workspace 的 GPU 数
+目标 GPU 需求 ≤ allocation 可用的完整 GPU 数
+```
+
+预算还必须计入正在运行、已提交以及正在终止的消费者。旧 Pod 收到删除请求不代表 GPU 已释放；新实例必须等待实际资源释放。仅在 admission 读一次现有对象不能替代运行时统一协调。
+
+第一版限制副本变更入口并校验相关 /scale 路径，不支持独立 HPA；允许手动在预算内调整 replicas。更新默认走受控的无额外副本路径，不让现有 surge 逻辑在满配单机上等待永远无法 Ready 的替代实例。
+
+SingleNode InferenceSet 的删除顺序：
+
+```text
+删除子 Workspace / 停止消费者
+  → 等待相关 Pod 真正退出
+  → 删除 allocation 的 NodeClaim / NodePool
+  → 等待后端资源清理完成
+  → 移除 InferenceSet finalizer
+```
+
+共享节点的 drift、故障恢复和替换也必须由同一 owner 负责。第 8 节的 break-before-make、失联节点 fencing、UID 校验和有界 drain 同样适用于 Phase 1。
+
+NodeClaim / NodePool 是 cluster-scoped，不能依赖它们指向 namespaced InferenceSet 的 ownerReference 做 GC。通过显式 finalizer、UID 归属、watch 映射和后端观察完成回收；删除一个 Workspace 不触发共享节点清理。
+
+### 13.8 Phase 1 的最小 GPU 验收闭环
+
+先用一个 InferenceSet、两个 Workspace、每个一张完整 GPU，在可容纳它们的多卡 SKU 上测试；无需先引入 MRI 或 P/D。
+
+| 测试 | 通过条件 |
+| --- | --- |
+| 初次创建 | 恰好新建一份有效节点分配，不复用原有节点 |
+| 放置 | 所有推理 Pod 的 nodeName 相同，均属于活动 allocation |
+| 设备分配 | 每个 Pod 的 GPU request/limit 正确，独立整卡模式下实际设备集合不重叠 |
+| 删除一个 Workspace | 节点和其他 Workspace 保留，所需副本按正常策略恢复 |
+| 扩容 | 单机容量内成功；超限不创建第二台节点、不破坏健康消费者 |
+| 并发与恢复 | 重复 reconcile、控制器重启不重复创建，不丢失归属 |
+| 升级与节点替换 | 不因 surge 死锁；共享消费者不会各自发起节点重建 |
+| 删除 InferenceSet | Pod 退出后回收节点和后端资源，无 finalizer 泄漏 |
+| 回归 | 非共享 InferenceSet、独立 Workspace、BYO accelerator 行为不变 |
+
+这些是待执行验收项。API / fake-client 测试不能代替真实设备分配和节点回收 E2E。
+
+### 13.9 Phase 2：MRI owner，子 InferenceSet 继承 allocation
+
+第二阶段复用 allocation manager 和 Workspace consumer 路径，将新 MRI 的共享分配 owner 设为 MRI。MRI 的 placement SKU、role GPU 配额仍使用第 3 节的建议设计。
+
+建议给 InferenceSet 增加由父控制器写入的 spec.nodeAllocationRef，与自己管理节点的 spec.placement.mode=SingleNode 互斥。具体名称仍需 API review。
+
+| InferenceSet 配置 | 角色与行为 |
+| --- | --- |
+| 无 placement、无父级引用 | 原有模式，保持兼容 |
+| placement=SingleNode、无父级引用 | InferenceSet 是 allocation owner |
+| 无 placement、有有效父级引用 | InferenceSet 是 MRI allocation 的 consumer |
+| SingleNode 与父级引用同时存在 | 配置冲突，拒绝 |
+
+MRI reconcile 需要：
+
+1. 校验跨 role 总预算 Σ(role.replicas × role GPU count)。
+2. 创建并观察一份 MRI-owned allocation。
+3. 向所有子 InferenceSet 传入同一个引用；每个子 InferenceSet 继续向 Workspace 透传。
+4. 作为唯一预算管理者协调跨 role 扩缩容、更新和共享节点生命周期。
+5. 删除子 InferenceSet 时保留 allocation；删除 MRI 时，在全部消费者退出后回收节点。
+
+**不能给两个子 InferenceSet 分别开启自行创建节点的 SingleNode 模式。** 那会创建 P 一台、D 一台，仍然不满足整个 MRI 共用一台新节点的目标。
+
+删除顺序也需要适配 owner/consumer 区别：继承父级 allocation 的 InferenceSet 只等待自身消费者清理，不执行父级 allocation.Delete。父 MRI 则等待所有 role 的消费者退出。
+
+Phase 2 新增 P/D 实测，验证已有 role 标签、runtime ConfigMap、decode sidecar、InferencePool/EPP 发现和真实 NIXL KV transfer。共置本身不要求改写 EPP 路由算法，也不代表后端一定使用 NVLink 或零拷贝。
+
+### 13.10 推荐 PR 拆分与交付边界
+
+| PR | 内容 | 验证重点 |
+| --- | --- | --- |
+| 1 | API、allocation 类型、校验、生成的 CRD/deepcopy；运行路径未完成前保持能力关闭 | 字段互斥、模式兼容、SKU/GPU 预算、非法引用 |
+| 2 | 一个目标 provisioner 的 allocation Ensure/Observe/Delete 和后端事件映射 | 创建幂等、归属核对、清理恢复、明确拒绝未适配后端 |
+| 3 | InferenceSet owner + Workspace consumer + finalizer，形成可用闭环 | 同一节点放置、正确 GPU 配额、子删除不删节点 |
+| 4 | 容量协调、升级、重启恢复、故障替换和真实 GPU E2E，完成 Phase 1 | 不重复供给、不超发、不 surge 死锁、资源无泄漏 |
+| 5 | MRI owner + 子 InferenceSet 继承引用 + 跨 role 预算与 P/D E2E | 整个 MRI 一份 allocation，所有角色同节点，KV transfer 正常 |
+
+所有阶段均需同步相应 RBAC、controller watches、Helm/feature gates 和文档。另一种供给后端通过相同验收前，不宣传通用支持；中间 PR 不应让用户启用尚无完整删除和故障恢复路径的功能。
+
+**最终实施原则：先让一个 InferenceSet 安全地管理共享节点，再让 MRI 使用同一套分配能力；节点管理者改变，Workspace 的消费者机制不重写。**
