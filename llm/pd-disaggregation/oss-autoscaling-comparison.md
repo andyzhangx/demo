@@ -1079,3 +1079,175 @@ executor 不直接创建/删除节点、供应 GPU、改变 tensor/pipeline para
 - [提案引用的 aggregator（`a85699d6`）](https://github.com/kaito-project/keda-kaito-scaler/tree/a85699d6a580f7a1af04ead790efa77a78cb1058/pkg/aggregator)
 
 以上 scaler 链接是提案给出的实现参考，不代表已完成共享接口抽取或 Coordinated 集成。
+
+## 14. Coordinated 固定 P:D 比例扩缩容设计
+
+### 14.1 范围与核心模型
+
+**设计日期：2026-12-18。** 本节是基于前述 Coordinated 架构的新增设计建议，**不是已经实现的功能，也不是 PR #2503 已有的 ratio API**。本次检查的 PR head 为 [`31d90297`](https://github.com/andyzhangx/kaito/blob/31d90297bb6b76da6c4bb077f169c1c6c63124b3/docs/proposals/20261103-role-aware-pd-autoscaling.md#phase-2-coordinated-scaling)。第 13 节继续保留其固定版本分析；本节提出对顶层 scaling schema 的扩展，不将原提案“顶层仅选择 mode”误述为已经包含比例字段。本文未部署或测试扩缩容 controller。
+
+**固定比例模式把二维副本决策变为一维组数决策：coordinator 决定多少组 P/D 容量，executor 将其展开为两个 InferenceSet 的目标。**
+
+设约分后的比例为 `p:d`，组数为整数 `m`：
+
+```text
+1 scaling unit = p 个 Prefill Workspace + d 个 Decode Workspace
+P desired = p × m
+D desired = d × m
+```
+
+例如 `1:2` 下，合法计划可以是 `(1,2) → (2,4) → (3,6)`。这固定的是 **Workspace 数量比例**；若两个角色每个 Workspace 使用不同数量的 GPU，不能把它直接解释为 GPU 数量比例。
+
+### 14.2 精简 API：用 ratio 的存在表达固定比例约束
+
+建议不增加 `strategy: FixedRatio`，只增加一个可选的结构化比例：
+
+```yaml
+spec:
+  scaling:
+    mode: Coordinated
+    ratio:
+      prefill: 1
+      decode: 2
+```
+
+这是建议的配置片段，不是当前可直接部署的 manifest。两个角色继续使用既有 `roles[].scaling`，省略 `replicas`；metric、threshold、window、min/max 都不在顶层重复定义。
+
+| 配置 | 行为 |
+| --- | --- |
+| mode 省略或为 `Independent`，没有 ratio | 保持 Phase 1 行为；有 role policy 才开启相应自动扩缩容 |
+| `mode: Coordinated`，没有 ratio | 协调式角色扩缩容，允许 P:D 比例变化 |
+| `mode: Coordinated`，提供 ratio | 同一协调/执行框架下，限制目标副本为固定比例的整数倍 |
+| 非 Coordinated 或省略 mode，却提供 ratio | 拒绝配置，不隐式切换模式 |
+
+`ratio` 同时表达约束及具体数值，因此无需额外的 strategy 字段。不建议进一步压成 `ratio: "1:2"`：具名整数更明确，也更容易使用 CRD schema 校验。
+
+校验要求：
+
+- ratio 可选；一旦提供，`prefill`、`decode` 必须同时存在且为正整数，不能用空对象、零或缺失字段表达默认比例。
+- 初版仍要求完整的 Prefill/Decode pair、合法 role policies、持久化后 replicas 为 nil，并保持唯一写入者约束。
+- `2:4` 与 `1:2` 等价，内部按最大公约数约分。比例不是步长；不能把 `2:4` 解释为每次必须增加两个 `1:2` unit。
+- 两边 bounds 与比例必须存在合法整数解；计算中应检查整型范围及乘法溢出。
+- 增加、删除或修改 ratio 属于 policy revision 变化，应使旧计划失效，进入安全调谐，而不是重置副本数。
+
+### 14.3 从 role bounds 推导组数边界
+
+保留各角色自己的 min/max，不另增加一套顶层 bounds。按比例推导：
+
+```text
+minUnits = max(ceil(P.minReplicas / p), ceil(D.minReplicas / d))
+maxUnits = min(floor(P.maxReplicas / p), floor(D.maxReplicas / d))
+```
+
+例如：
+
+```text
+ratio = 1:2
+P bounds = [1, 8]
+D bounds = [3, 11]
+
+minUnits = max(1, 2) = 2
+maxUnits = min(8, 5) = 5
+合法目标 = (2,4)、(3,6)、(4,8)、(5,10)
+```
+
+若 `minUnits > maxUnits`，admission 应拒绝，因为不存在同时满足比例和两边 bounds 的目标。
+
+**先 clamp 组数，再展开 P/D；不能分别 clamp P、D 后声称比例仍然成立。** bounds 不必都是比例分量的整数倍，取整后可能留下一部分不可用的上限额度。到达 maxUnits 后继续高负载，应报告容量上限阻塞，不能突破角色上限或偷偷放弃比例。
+
+### 14.4 初版决策：任一侧触发扩容，两侧共同允许缩容
+
+建议第一版每次最多增加或减少一个 unit。它是实现默认策略，不在本轮新增用户步长字段；稳定窗口、速率限制及 Pending 超时仍需明确规定并测试。
+
+在 ownership 已激活、当前 desired 已收敛到合法组数、两边快照有效的正常决策阶段：
+
+```text
+快照无效、正在交接，或存在未解决的在途操作：
+    hold，不生成新计划
+
+否则，任一角色的配置指标超过上阈值：
+    若扩容速率/稳定性/安全约束允许：
+        targetUnits = min(currentUnits + 1, maxUnits)
+    否则 hold
+
+否则，两侧都持续低于各自下阈值，满足缩容稳定窗口和安全条件：
+    targetUnits = max(currentUnits - 1, minUnits)
+
+否则：
+    hold
+```
+
+该伪代码不覆盖激活、改比例和收紧 bounds 时的收敛动作；这些情况走执行状态机。已有 drain 也不能因为新决策 hold 而被遗忘。
+
+| 当前状态 | 指标/运行条件 | 候选与处理 |
+| --- | --- | --- |
+| `(2,4)`，ratio `1:2` | P 高于上阈值，D 正常，无在途操作 | 增加一组到 `(3,6)`，即使 D 暂时有余量 |
+| `(2,4)` | P 正常，D 高于上阈值 | 同样增加一组到 `(3,6)` |
+| `(3,6)` | 两侧持续低于下阈值，安全条件满足 | 排空并减少一组到 `(2,4)` |
+| `(3,6)` | 只有 P 低负载，D 尚不允许缩容 | hold，不能只缩 P |
+| desired `(3,6)`，Ready `(2,5)` | 上次扩容仍 Pending | 等待或处理超时/失败，不重复加组 |
+| 任意状态 | 一边快照缺失、过期或窗口无效 | all-or-hold，缺失不视为零 |
+
+**固定比例是一个明确的耦合约束：某侧自身没有扩容压力，也可能作为整组的一部分随另一侧扩容。** 这不同于无 ratio 时要求各角色按本地候选独立证明增加容量的策略，必须在实现和状态原因中体现。真实反压、readiness 和容量限制仍可使整组候选被推迟，但不能在固定比例模式里只执行非比例目标。
+
+不要把两个“每次减 1 副本”的独立建议直接取整拼接：当前 `(3,6)` 若得到 `(2,5)`，再计算 `max(ceil(2/1), ceil(5/2)) = 3`，就可能始终无法缩容。正确做法是直接判断是否允许移除一个完整 unit；更复杂的容量估算必须明确转换语义并测试取整边界。
+
+### 14.5 executor：目标比例严格，执行与 Ready 状态最终收敛
+
+| 层次 | 比例保证 |
+| --- | --- |
+| coordinator 输出的计划目标 | 严格满足 `P=p×m`、`D=d×m` |
+| 两个 InferenceSet 的 desired | 两次写入完成后满足；部分执行时可能暂时不满足 |
+| 实际 Ready Workspace 数量 | 启动、故障、调度和排空期间不能保证瞬时比例 |
+
+例如扩容 `(2,4) → (3,6)`，若先写 D，可能暂时出现 desired `(2,6)`、Ready `(2,5)`。这不是另一个策略目标，而是联合计划的部分完成状态。两个 `/scale` 不是原子事务；不要为追求瞬时比例盲目回滚已服务的容量。
+
+沿用 Coordinated 的唯一 executor、owner fencing、身份/generation/policy revision 检查及状态恢复机制；计划额外包含规范化 ratio 和 targetUnits，或具有同等可验证性的派生目标。逐步写入前重新检查前置条件，记录部分完成、Pending、失败和过期状态；重启后幂等恢复并重新评估剩余动作。分别暴露目标、desired、Ready 及阻塞原因，不把 desired 当作实际容量。
+
+**按组缩容不等于同时删除整组。** 对 ratio `1:2`，减少一个 unit 需要安全移除 1 个 P 和 2 个 D，可以按明确的安全顺序逐个执行；每个被删除的 Workspace 都必须是已选定、停止新流量并完成请求/KV transfer 排空的对象。底层不支持 targeted drain/removal 时阻塞缩容，不能用两次普通 `/scale` 降值代替排空证明。收紧 max 也不绕过该流程。
+
+若要求“新增的一组全部 Ready 后才统一接流量”，需要额外的路由准入/readiness gate；这不属于第一版固定 desired 比例设计。工作负载故障也可能随时破坏 Ready 比例，不能承诺严格瞬时可用比例。
+
+### 14.6 激活、修改比例与模式切换
+
+**从非比例状态激活：**优先采用不减少当前 desired 的向上对齐，避免启用比例时隐式缩掉正在服务的容量：
+
+```text
+m = max(ceil(currentP / p), ceil(currentD / d), minUnits)
+
+若 m <= maxUnits：计划对齐到 (p×m, d×m)
+否则：阻塞激活，要求明确调整 bounds/容量，不静默缩容
+```
+
+例如 `(3,4)` 切入 `1:2`，目标为 `(3,6)`，不是静默缩成 `(2,4)`。这里使用当前 desired 确定容量下界；已有 Ready、Pending 和在途操作还必须在交接状态机中核对，不能重复创建一个等价扩容计划。
+
+- **Independent → 固定比例 Coordinated：**先按第 13.7 节退役 MRI-managed HPA、阻止重建并取得单一写入权，再做对齐和有效快照检查。不能通过两个独立 HPA 恰好具有相同倍率来保证比例。
+- **无 ratio → 有 ratio，或修改 ratio：**先停止旧计划；对部分写入和 drain 进行可恢复的协调，再按新比例计算安全目标。无法向上对齐到合法范围时显式阻塞；不要盲目套用新的倍率重写副本数。
+- **删除 ratio，仍为 Coordinated：**保留现有容量，安全结束旧比例计划后恢复允许比例变化的策略，不回到 minReplicas。
+- **切回 Independent 或固定副本：**遵循既有写入权交接；固定副本必须有显式目标，删除 ratio 本身不是关闭 autoscaling。
+- **降级到不支持 ratio 的版本：**先由兼容 controller 移除比例约束并完成交接；不能依赖未知字段被裁剪后继续声称固定比例保证。
+
+### 14.7 不修改 Gateway/EPP，也不绑定 P/D 实例
+
+一个 unit 只是容量记账单位，不是流量隔离单位。继续保持两个 child InferenceSet、一个 MRI InferencePool 和原来的 EPP：
+
+```text
+ratio 决策 → targetUnits → 两个 InferenceSet 的目标副本
+
+HTTPRoute → 同一个 InferencePool
+          → EPP 先选择 D，再按实际 decider 条件决定是否选择 P
+          → 请求可使用任意符合条件的 P/D 组合
+```
+
+无需每组创建一个 Pool，也无需把 `P1` 固定绑定到 `D1/D2`。如果按组隔离路由，那是在增加另一种部署拓扑，而不只是固定比例扩缩容。实际请求路径和默认 EPP 参数见 [KAITO 多 P/D Gateway 路由分析](kaito-pd-gateway-routing.md)；固定容量比例不表示每个请求一定经过独立 Prefill，更不保证请求量或计算量按相同比例分配。
+
+### 14.8 实施与验证建议
+
+1. **Schema/admission：**新增可选 ratio，验证模式组合、完整正整数、约分、合法组数区间及溢出；生成 base/Helm CRD 和代码，保留 role policy 的唯一配置来源。
+2. **纯决策模块：**输入有效 P/D 快照、policy、ratio 和执行状态，输出组数计划或 hold 原因；测试扩容 OR、缩容 AND、阈值边界、稳定窗口、速率限制和上下限饱和。
+3. **Executor 集成：**测试部分写入、Pending 去重、调度失败、超时、restart、child 重建及修改 policy/ratio 使旧计划失效；验证每次缩容都删除已 drain 的对象。
+4. **切换与回归：**测试非比例状态激活、对齐超出上限、动态/固定比例互转、HPA 重建竞争、external writer 冲突及降级；确保 Independent 和 standalone 行为不受影响。
+5. **性质测试：**所有合法计划满足正整数组数、精确比例和两边 bounds；不能要求所有执行中间态或故障后的 Ready 数也满足这一性质。对不整除的 bounds 和原先 `(3,6) → (2,5)` 的缩容取整陷阱单独回归。
+6. **效果验证：**在相同硬件、role policies、workload 和预算约束下，对比 Independent、Coordinated 无 ratio、Coordinated 固定 ratio 的 SLO、GPU-hour、到 Ready 延迟与振荡；尤其观察瓶颈变化时固定比例引入的闲置容量。本文不预设固定比例比动态比例性能更好。
+
+**推荐初版：`mode: Coordinated` 加可选 `ratio`，一次一组，任一侧触发扩容、两侧共同允许缩容；严格约束计划目标，允许执行和 Ready 状态安全收敛。** 这样简化的是决策维度和用户 API，不是削弱 single-writer、drain 或失败恢复要求。
