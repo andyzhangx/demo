@@ -91,14 +91,14 @@
       <td><strong>Nerja → 龙达 → 塞维利亚</strong>；约 330–360 km、4.5–5.5 小时（粗估，依选线变化，不含休息与游览）</td>
       <td>早餐前后最多留 <strong>30–45 分钟海景散步</strong>，建议约 <strong>08:30–09:00 出发</strong>；不加 Maro 徒步、马拉加市区或其他海边小镇。龙达含午餐留约 2.5–3 小时，看 <strong>新桥、峡谷观景点及老城</strong>，之后继续到塞维利亚。若出发晚或堵车，取消早晨散步／缩短龙达可选闲逛，不压缩驾驶休息；酒店进出可能受圣周封路影响</td>
       <td nowrap><strong>塞维利亚<br>Seville</strong></td>
-      <td><a href="https://www.booking.com/hotel/es/venecia-sevilla.html?checkin=2027-03-23&amp;checkout=2027-03-25&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Venecia</a><br>3★；双床平均 €223/晚；停车费用待确认</td>
+      <td><a href="https://www.booking.com/hotel/es/san-pablo.html?checkin=2027-03-23&amp;checkout=2027-03-25&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel San Pablo Sevilla</a><br>3★；双床含1停车位平均 €132.50/晚；不含早；3/9前免费取消</td>
     </tr>
     <tr>
       <td nowrap><strong>3/24（周三）D6</strong></td>
       <td>塞维利亚整日，车停酒店／停车场</td>
       <td>上午 <strong>塞维利亚王宫</strong>，之后 <strong>大教堂／吉拉尔达塔</strong>，下午西班牙广场。按圣周开放和游行路线调整顺序；晚上可选弗拉门戈或适量体验游行。若预约冲突，先保王宫与大教堂，不强求全部完成</td>
       <td nowrap><strong>塞维利亚<br>Seville</strong></td>
-      <td><a href="https://www.booking.com/hotel/es/venecia-sevilla.html?checkin=2027-03-23&amp;checkout=2027-03-25&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Venecia</a><br>3★；双床平均 €223/晚；停车费用待确认</td>
+      <td><a href="https://www.booking.com/hotel/es/san-pablo.html?checkin=2027-03-23&amp;checkout=2027-03-25&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel San Pablo Sevilla</a><br>3★；双床含1停车位平均 €132.50/晚；不含早；3/9前免费取消</td>
     </tr>
     <tr>
       <td nowrap><strong>3/25（周四）D7</strong></td>
@@ -188,11 +188,11 @@
 | **3/20–3/21** | Peñíscola | [Hotel Servigroup Papa Luna](https://www.booking.com/hotel/es/servipapaluna.html?checkin=2027-03-20&checkout=2027-03-21&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€117** | **4★备选**；Double or Twin，双床须酒店确认 | 含税、含早；**不可退款**，可改期不等于可取消 | 酒店有私有停车，费用待确认；距中心约500米 |
 | **3/21–3/22** | Granada | [Hotel Sacromonte](https://www.booking.com/hotel/es/sacromonte.html?checkin=2027-03-21&checkout=2027-03-22&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€81（会员可取消价）**；不可退会员价 €73 | **3★**；Twin Room，2张单人床 | 含税；€81方案3/19前免费取消；**需登录取得会员价**；未列早餐 | 市中心，有停车设施但费用待确认；不再住Albolote；未登录划线参考价分别€90／€81，并非另行验证的成交价 |
 | **3/22–3/23** | Nerja | [Hotel Los Arcos](https://www.booking.com/hotel/es/hotellosarcos.html?checkin=2027-03-22&checkout=2027-03-23&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€94** | **3★**；Double Room 的床型明确为2张单人床 | 含税、含早；3/19前免费取消，到店付款 | 免费私有停车，数量有限；位于老城东侧，进老城另留交通时间 |
-| **3/23–3/25** | Seville | [Hotel Venecia](https://www.booking.com/hotel/es/venecia-sevilla.html?checkin=2027-03-23&checkout=2027-03-25&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **平均 €223** | **3★**；Twin Room，2张单人床；连住2晚 | 含税；3/21前免费取消；不含早餐，页面提示翻新期间无早餐服务 | 有停车设施，费用待确认；历史中心Trajano街，圣周需确认可通行路线 |
+| **3/23–3/25** | Seville | [Hotel San Pablo Sevilla](https://www.booking.com/hotel/es/san-pablo.html?checkin=2027-03-23&checkout=2027-03-25&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **平均 €132.50（含1个停车位）** | **3★**；Double Room，床型明确2张单人床，40㎡；连住2晚 | 含税、不含早；早餐€10/人；**3/9前免费取消**，入住前向酒店付款 | 所选套餐明确包含1个停车位；位于城东FIBES附近，距中心约7公里，酒店后有公交站；乘公交／出租车进城，圣周班次与绕行另核实 |
 | **3/25–3/27** | Madrid / Alcobendas | [Holiday Inn Express Madrid–Alcobendas](https://www.booking.com/hotel/es/expressbyholidayinnmadridalcobendas.html?checkin=2027-03-25&checkout=2027-03-27&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **平均 €99** | **3★**；Standard Twin Room，2张单人床；连住2晚 | 含税、含早；3/24当地16:00前免费取消，到店付款 | 免费私有停车35位，不接受车位预约；郊区进城另计通勤 |
 | **3/27–3/28** | Barcelona / Viladecans | [B&B HOTEL Barcelona Viladecans](https://www.booking.com/hotel/es/sidorme-viladecans.html?checkin=2027-03-27&checkout=2027-03-28&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€128（可取消）**；不可退 **€116** | **3★**；Twin Room，2张单人床 | 含税、不含早；€128方案3/26前免费取消；早餐€11.50/人；含早可取消€151 | 官网先前核实室内停车€8/车/晚，未来费用须复核；不是航站楼内酒店 |
 
-**本次调整：** 原GHT Neptuno、Jaime I、Reyes Ziríes不再作为有报价的主选；改列Turissa、Papa Luna、Sacromonte。塞维利亚改列床型明确的Venecia。Madrid原酒店已重新查到实际双床报价，保留；此前一次搜索显示无房不能代表所有渠道或后续库存。路线和入住日期不变，共7个住宿点、9晚。
+**本次调整：** 原GHT Neptuno、Jaime I、Reyes Ziríes不再作为有报价的主选；改列Turissa、Papa Luna、Sacromonte。塞维利亚按用户选择改为Hotel San Pablo Sevilla的双床含1停车位方案（平均€132.50/晚），不再使用Venecia；新增进城通勤，但住宿停车更经济。Madrid原酒店已重新查到实际双床报价，保留；此前一次搜索显示无房不能代表所有渠道或后续库存。路线和入住日期不变，共7个住宿点、9晚。
 
 ### 选定酒店后的预订与交通提醒
 
@@ -201,13 +201,14 @@
 - **郊区酒店的代价：**为免费停车选择城区外酒店，会增加进城通勤；原行程中的城际里程／车程不包括这些额外往返，入住后按实际酒店重新导航。市内游尽量把车留酒店，用公共交通或出租车，分别核算交通费与时间。
 - **格拉纳达 3/22：**按推荐酒店位置预留前往阿尔罕布拉宫的交通；先寄存行李，再游览，最后取行李出发去 Nerja。若酒店偏郊区，需要额外来回，不能沿用“老城酒店步行即到”的假设。
 - **Nerja：**先在酒店卸行李，再前往欧洲阳台与老城；如酒店不在步行核心区，额外安排出租车或交通，不在偏僻海湾留下全车行李。
-- **塞维利亚／马德里两晚：**选择同一家连住；出发前确认圣周公共交通班次与末班车。抵达晚时，可以取消当晚市中心散步，不为了完成安排疲劳往返。
+- **塞维利亚／马德里两晚：**各自同一家连住；San Pablo在塞维利亚城东，距中心约7公里，车停套餐包含的车位，乘公交／出租车往返老城，不能沿用中心酒店步行即到的时间安排。出发前确认圣周班次、绕行与末班车，交通费用另计；San Pablo可免费取消截止为**3/9**，早于入住两周。抵达晚时可取消当晚市中心散步，不疲劳往返。
 - **机场酒店：**Viladecans 属机场周边城镇，不是航站楼内酒店；未核实酒店提供免费机场接驳，按租车或出租车安排。3/27 提前还车后，另预算到酒店及次晨返机场交通；保留车过夜则按酒店停车价计费。不要把官网理想驾车时长当作登机缓冲。
 
 ### 报价与停车资料来源
 
 - 上表各酒店名称链接均带对应2027年入住／退房、2位成人、1间房和EUR参数，来源为Booking公开页面；报价不是全年起价。最终房型、收费与取消时限以预订确认页为准。
 - Los Arcos和Holiday Inn Express的免费私有停车由本次酒店页面核实；免费不代表可预留或有看守。
+- **Hotel San Pablo Sevilla：**2026-12-20核实酒店页面3星、Double Room明确2张单人床，以及所选报价的“Includes 1 parking spot”；€132.50为两晚含车位套餐的平均每晚价，不是酒店通用停车费。不含早餐，3/9前可免费取消。
 - [B&B官方酒店页](https://www.hotel-bb.com/en/hotel/barcelona-viladecans)此前核实3星及室内停车€8/车/晚、视供应情况；本次客房价不包含另行加订停车。
 - Turissa的2星由酒店页面星级标签核实；Papa Luna的4星Superior来自当前酒店展示。两处偏离三星偏好，且双床仍需酒店确认，故明确列为备选而不是完全匹配结果。
 - 不承诺2027年停车费不变，不默认任何机场酒店提供免费接驳，也未联系酒店或完成任何预订。
