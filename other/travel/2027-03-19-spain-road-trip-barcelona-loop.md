@@ -54,7 +54,7 @@
       <th>行程／驾驶估算</th>
       <th>必玩与当天安排</th>
       <th width="180" nowrap>住宿</th>
-      <th width="220">推荐酒店（3★）</th>
+      <th width="220">酒店／每间每晚参考价</th>
     </tr>
   </thead>
   <tbody>
@@ -63,63 +63,63 @@
       <td>巴塞罗那取车 → <strong>Blanes → Tossa de Mar</strong>；约 100–120 km、1.5–2 小时（粗估，按酒店／停车点复核），不返回巴塞罗那</td>
       <td>上午 <strong>Marimurtra 植物园约 2 小时</strong>；中午到 Tossa 停车、午餐，可先寄存行李或办理入住。下午步行 <strong>Vila Vella 老城 → 开放城墙步道 → Far de Tossa 灯塔周边 → Cala es Codolar 小海湾</strong>，约 2–3 km、1.5–2 小时。若天气、体力及时间允许，再沿有标识且开放的 <strong>Camí de Ronda 向南短走折返</strong>，额外留 1–1.5 小时；天黑前结束海岸徒步。傍晚在老城／海滨晚餐，当晚住 Tossa，不再赶返程；不加第三个海边小镇</td>
       <td nowrap><strong>Tossa de Mar</strong></td>
-      <td><a href="https://www.ghthotels.com/en/hotel-ght-neptuno-tossa-de-mar-spain">Hotel GHT Neptuno Tossa &amp; Venus SPA</a><br>收费停车；需提前确认车位</td>
+      <td><a href="https://www.booking.com/hotel/es/turissa.html?checkin=2027-03-19&amp;checkout=2027-03-20&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Turissa</a><br>2★备选；€61/晚；双床须确认；周边停车另问</td>
     </tr>
     <tr>
       <td nowrap><strong>3/20（周六）D2</strong></td>
       <td><strong>Tossa de Mar → Peñíscola</strong>；约 320–350 km、3.5–4.5 小时（粗估，不含休息与游览）</td>
       <td>早餐后出发，建议约 <strong>08:30–09:00</strong> 离开，途中安排休息；中午至下午初抵达，先到酒店寄存行李／入住，再午餐、游览 <strong>教皇卢纳城堡、白色老城及北海滩一侧的城堡半岛全景</strong>。下午按城堡实际开放时段安排，傍晚海滨散步、晚餐，不再赶去瓦伦西亚；为次日早出发保证睡眠</td>
       <td nowrap><strong>Peñíscola</strong></td>
-      <td><a href="https://hoteljaimeipeniscola.com/en/hotel-in-english/">Hotel Jaime I</a><br>酒店停车收费；视车位供应</td>
+      <td><a href="https://www.booking.com/hotel/es/servipapaluna.html?checkin=2027-03-20&amp;checkout=2027-03-21&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Servigroup Papa Luna</a><br>4★备选；€117/晚含早；双床须确认；停车另问</td>
     </tr>
     <tr>
       <td nowrap><strong>3/21（周日）D3</strong></td>
       <td><strong>Peñíscola → 格拉纳达</strong>；约 640–700 km、6.5–7.5 小时纯驾驶（粗估，按实际选线复核）</td>
       <td><strong>长途转场日，约 08:00 出发</strong>；含午餐、休息按 <strong>8–9 小时或更多</strong>预留，每隔约 1.5–2 小时休息，疲劳时立即停下。跳过瓦伦西亚游览及住宿，也不加阿利坎特、穆尔西亚等城市；按导航选线，不为经过某城而绕行。傍晚至晚间抵达格拉纳达，受圣周交通影响可能更晚；只安排入住、吃饭和休息，不预约当晚景点，保证次日上午阿尔罕布拉宫的体力</td>
       <td nowrap><strong>格拉纳达<br>Granada</strong></td>
-      <td><a href="https://www.hotelreyesziries.com/">Hotel Reyes Ziríes</a><br>酒店自有停车免费；在郊区</td>
+      <td><a href="https://www.booking.com/hotel/es/sacromonte.html?checkin=2027-03-21&amp;checkout=2027-03-22&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Sacromonte</a><br>3★；双床会员价 €81/晚，可取消；停车费用待确认</td>
     </tr>
     <tr>
       <td nowrap><strong>3/22（周一）D4</strong></td>
       <td><strong>格拉纳达 → Nerja（内尔哈）</strong>；参考 A-44 南下至海岸再接 A-7 向西，约 95–110 km、1.25–1.75 小时（粗估，含出入城另留余量）</td>
       <td>上午优先预约 <strong>阿尔罕布拉宫</strong>，完整预留 4–5 小时；退房后行李先寄存酒店，游览、午餐后取行李，直接开往 Nerja。<strong>取消阿尔拜辛和圣尼古拉斯观景台</strong>，争取约 14:00–15:00 出发，具体服从宫殿预约与结束时间。到达后先入住／寄存行李，再走 <strong>老城 → Balcón de Europa 欧洲阳台 → Calahonda 海湾观景</strong>；若有日照和体力，再向 El Salón／Torrecilla 一带散步，共留约 1.5–2.5 小时。晚餐后休息，不去马拉加市区</td>
       <td nowrap><strong>Nerja（内尔哈）</strong></td>
-      <td><a href="https://www.hotelosarcos.com/en/">Hotel Los Arcos</a><br>官网称免费停车；车位性质待确认</td>
+      <td><a href="https://www.booking.com/hotel/es/hotellosarcos.html?checkin=2027-03-22&amp;checkout=2027-03-23&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Los Arcos</a><br>3★；双床 €94/晚含早；免费停车，车位有限</td>
     </tr>
     <tr>
       <td nowrap><strong>3/23（周二）D5</strong></td>
       <td><strong>Nerja → 龙达 → 塞维利亚</strong>；约 330–360 km、4.5–5.5 小时（粗估，依选线变化，不含休息与游览）</td>
       <td>早餐前后最多留 <strong>30–45 分钟海景散步</strong>，建议约 <strong>08:30–09:00 出发</strong>；不加 Maro 徒步、马拉加市区或其他海边小镇。龙达含午餐留约 2.5–3 小时，看 <strong>新桥、峡谷观景点及老城</strong>，之后继续到塞维利亚。若出发晚或堵车，取消早晨散步／缩短龙达可选闲逛，不压缩驾驶休息；酒店进出可能受圣周封路影响</td>
       <td nowrap><strong>塞维利亚<br>Seville</strong></td>
-      <td><a href="https://www.hoteldonpaco.com/en/">Hotel Don Paco</a><br>私有停车 €21/日；需预约</td>
+      <td><a href="https://www.booking.com/hotel/es/venecia-sevilla.html?checkin=2027-03-23&amp;checkout=2027-03-25&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Venecia</a><br>3★；双床平均 €223/晚；停车费用待确认</td>
     </tr>
     <tr>
       <td nowrap><strong>3/24（周三）D6</strong></td>
       <td>塞维利亚整日，车停酒店／停车场</td>
       <td>上午 <strong>塞维利亚王宫</strong>，之后 <strong>大教堂／吉拉尔达塔</strong>，下午西班牙广场。按圣周开放和游行路线调整顺序；晚上可选弗拉门戈或适量体验游行。若预约冲突，先保王宫与大教堂，不强求全部完成</td>
       <td nowrap><strong>塞维利亚<br>Seville</strong></td>
-      <td><a href="https://www.hoteldonpaco.com/en/">Hotel Don Paco</a><br>私有停车 €21/日；需预约</td>
+      <td><a href="https://www.booking.com/hotel/es/venecia-sevilla.html?checkin=2027-03-23&amp;checkout=2027-03-25&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Hotel Venecia</a><br>3★；双床平均 €223/晚；停车费用待确认</td>
     </tr>
     <tr>
       <td nowrap><strong>3/25（周四）D7</strong></td>
       <td>塞维利亚 → 马德里；约 530 km、5.5–6 小时</td>
       <td>早餐后出发，中途充分休息、午餐。当天为圣周四，留出酒店驶离与道路拥堵余量。晚上仅安排主广场／太阳门周边散步，不预约博物馆</td>
       <td nowrap><strong>马德里<br>Madrid</strong></td>
-      <td><a href="https://www.ihg.com/holidayinnexpress/hotels/us/en/madrid/tojma/hoteldetail">Holiday Inn Express Madrid–Alcobendas</a><br>有免费自助停车；室内收费另问</td>
+      <td><a href="https://www.booking.com/hotel/es/expressbyholidayinnmadridalcobendas.html?checkin=2027-03-25&amp;checkout=2027-03-27&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Holiday Inn Express Madrid–Alcobendas</a><br>3★；双床平均 €99/晚含早；免费停车，车位有限</td>
     </tr>
     <tr>
       <td nowrap><strong>3/26（周五）D8</strong></td>
       <td>马德里整日，车停酒店／停车场</td>
       <td><strong>普拉多博物馆或马德里王宫二选一</strong>，下午丽池公园、格兰大道、老城。当天为耶稣受难日，按节假日开放时间订票，餐厅与商店也需确认营业</td>
       <td nowrap><strong>马德里<br>Madrid</strong></td>
-      <td><a href="https://www.ihg.com/holidayinnexpress/hotels/us/en/madrid/tojma/hoteldetail">Holiday Inn Express Madrid–Alcobendas</a><br>有免费自助停车；室内收费另问</td>
+      <td><a href="https://www.booking.com/hotel/es/expressbyholidayinnmadridalcobendas.html?checkin=2027-03-25&amp;checkout=2027-03-27&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">Holiday Inn Express Madrid–Alcobendas</a><br>3★；双床平均 €99/晚含早；免费停车，车位有限</td>
     </tr>
     <tr>
       <td nowrap><strong>3/27（周六）D9</strong></td>
       <td>马德里 → <strong>巴塞罗那 El Prat（BCN）机场附近</strong>；约 620–650 km、6–7 小时（粗估，按酒店位置复核）</td>
       <td>与 D3 同为全程最长的驾驶日之一，建议早出发；含午餐、休息按 8 小时左右或更多预留。萨拉戈萨仅为可选休息／午餐点，进市中心会额外花时间。傍晚到机场附近酒店休息，不进巴塞罗那市中心、不排景点。若租车订单允许且门店仍营业，可先在约定机场门店还车，再乘酒店接驳／出租车入住</td>
       <td nowrap><strong>巴塞罗那机场附近<br>Barcelona El Prat (BCN)</strong></td>
-      <td><a href="https://www.hotel-bb.com/en/hotel/barcelona-viladecans">B&amp;B HOTEL Barcelona Viladecans</a><br>室内停车 €8/晚；不是免费</td>
+      <td><a href="https://www.booking.com/hotel/es/sidorme-viladecans.html?checkin=2027-03-27&amp;checkout=2027-03-28&amp;group_adults=2&amp;no_rooms=1&amp;group_children=0&amp;selected_currency=EUR">B&amp;B HOTEL Barcelona Viladecans</a><br>3★；双床 €128/晚可取消；官网停车参考 €8/晚</td>
     </tr>
     <tr>
       <td nowrap><strong>3/28（周日）D10</strong></td>
@@ -176,22 +176,23 @@
 
 ## 4. 住宿分配、推荐酒店与停车
 
-> **按 2026-12-20 能核查的公开资料选型，尚未预订。** 每个住宿点选一家三星级酒店，优先免费停车，但兼顾路线与进城便利。未查询或承诺 2027 年对应日期的空房、房价和停车位；入住人数、房型、预算未确定，故不列虚构房价。停车费用是当前参考，不是未来报价，须在下单前向酒店确认。
+> **房价核查：2026-12-20；入住日期均为2027年。** 按 **2位成人、1间房、两张独立床** 查询，只列每家酒店的 **欧元／间／晚**，不计算全程总价。两晚住宿标注的是该次入住的平均每晚价格，不表示两天单独预订价格相同；金额按网页四舍五入显示。尚未预订、未锁价，库存及税费随下单页面复核。
 >
-> **免费停车不等于封闭车库或有人看守。** 下表区分酒店停车、免费室外停车、公共街位与收费车库。不要为省停车费把行李留在车内；酒店即使允许免费停车，也未必承诺保管车辆或财物。所有酒店须再确认 3 月营业及圣周期间的驾车入口。
+> **两处仍是有条件备选：Tossa 的 Turissa 为2星，Peñíscola 的 Papa Luna为4星，均不是原先偏好的3星，且网页仅允许按供应情况请求双床。** 不将其写成已确认双床；在酒店确认床型前，不建议购买不可退方案。其余五家房型明确写明2张单人床。格拉纳达所列折扣价需要会员登录，未代为登录或下单。
+>
+> 免费停车不等于封闭车库、看守或保证有位。优先免费停车，但未查到具体停车价的酒店如实标注，不把“有停车”当作“免费”。
 
-城市英文／常用拼写：Tossa de Mar、Peñíscola、Granada、Nerja、Seville（西语 Sevilla）、Madrid、Barcelona。机场酒店按 Barcelona El Prat Airport（BCN）选择；实际航班机场尚待核实。
+| 入住—退房日期 | 住宿点 | 酒店／对应日期报价链接 | 每间每晚价格 | 星级及床型 | 税费、早餐与取消 | 停车及位置 |
+|---|---|---|---|---|---|---|
+| **3/19–3/20** | Tossa de Mar | [Hotel Turissa](https://www.booking.com/hotel/es/turissa.html?checkin=2027-03-19&checkout=2027-03-20&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€61**；含早 **€77** | **2★备选**；Double or Twin，选择双床须视供应，尚不能保证 | 含税；3/18 前可免费取消；不含早方案早餐 €8/人 | 周边停车，费用与车位未确认；不是已满足三星要求的最终推荐 |
+| **3/20–3/21** | Peñíscola | [Hotel Servigroup Papa Luna](https://www.booking.com/hotel/es/servipapaluna.html?checkin=2027-03-20&checkout=2027-03-21&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€117** | **4★备选**；Double or Twin，双床须酒店确认 | 含税、含早；**不可退款**，可改期不等于可取消 | 酒店有私有停车，费用待确认；距中心约500米 |
+| **3/21–3/22** | Granada | [Hotel Sacromonte](https://www.booking.com/hotel/es/sacromonte.html?checkin=2027-03-21&checkout=2027-03-22&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€81（会员可取消价）**；不可退会员价 €73 | **3★**；Twin Room，2张单人床 | 含税；€81方案3/19前免费取消；**需登录取得会员价**；未列早餐 | 市中心，有停车设施但费用待确认；不再住Albolote；未登录划线参考价分别€90／€81，并非另行验证的成交价 |
+| **3/22–3/23** | Nerja | [Hotel Los Arcos](https://www.booking.com/hotel/es/hotellosarcos.html?checkin=2027-03-22&checkout=2027-03-23&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€94** | **3★**；Double Room 的床型明确为2张单人床 | 含税、含早；3/19前免费取消，到店付款 | 免费私有停车，数量有限；位于老城东侧，进老城另留交通时间 |
+| **3/23–3/25** | Seville | [Hotel Venecia](https://www.booking.com/hotel/es/venecia-sevilla.html?checkin=2027-03-23&checkout=2027-03-25&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **平均 €223** | **3★**；Twin Room，2张单人床；连住2晚 | 含税；3/21前免费取消；不含早餐，页面提示翻新期间无早餐服务 | 有停车设施，费用待确认；历史中心Trajano街，圣周需确认可通行路线 |
+| **3/25–3/27** | Madrid / Alcobendas | [Holiday Inn Express Madrid–Alcobendas](https://www.booking.com/hotel/es/expressbyholidayinnmadridalcobendas.html?checkin=2027-03-25&checkout=2027-03-27&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **平均 €99** | **3★**；Standard Twin Room，2张单人床；连住2晚 | 含税、含早；3/24当地16:00前免费取消，到店付款 | 免费私有停车35位，不接受车位预约；郊区进城另计通勤 |
+| **3/27–3/28** | Barcelona / Viladecans | [B&B HOTEL Barcelona Viladecans](https://www.booking.com/hotel/es/sidorme-viladecans.html?checkin=2027-03-27&checkout=2027-03-28&group_adults=2&no_rooms=1&group_children=0&selected_currency=EUR) | **€128（可取消）**；不可退 **€116** | **3★**；Twin Room，2张单人床 | 含税、不含早；€128方案3/26前免费取消；早餐€11.50/人；含早可取消€151 | 官网先前核实室内停车€8/车/晚，未来费用须复核；不是航站楼内酒店 |
 
-| 入住—退房日期 | 住宿点 | 晚数 | 推荐酒店（英文名／官网） | 星级及停车条件 | 位置与行程取舍 |
-|---|---|---:|---|---|---|
-| **3/19–3/20** | **Tossa de Mar** | 1 | [Hotel GHT Neptuno Tossa & Venus SPA](https://www.ghthotels.com/en/hotel-ght-neptuno-tossa-de-mar-spain) | **3★**；收费室外停车，离酒店约 5 分钟；车位有限，须事先预订并获酒店确认，具体费用询价 | 方便老城步行；驾车进入受保护历史区域前，须向酒店提供租车车牌办理通行信息，不能直接开进去。3/19 是否营业／有房待确认。 |
-| **3/20–3/21** | **Peñíscola** | 1 | [Hotel Jaime I](https://hoteljaimeipeniscola.com/en/hotel-in-english/) | **3★**；官网明确酒店停车另收费、视供应情况；不能按免费停车预订，价格与预约方式需酒店确认 | 官网称距海滩约 200 米、历史中心约 500 米，适合先寄存行李再步行游览；注意是 Peñíscola 的 Jaime I，不是 Salou 或 Castellón 的同名酒店。 |
-| **3/21–3/22** | **格拉纳达 Granada（Albolote 郊区）** | 1 | [Hotel Reyes Ziríes](https://www.hotelreyesziries.com/) | **3★**；官网明确酒店自有停车对住客免费；车位预留及看守条件需另问 | 位于 Albolote、A-92 km 239，并非格拉纳达老城。适合长途到达与停车，但 3/22 去阿尔罕布拉宫及回来取行李需额外通勤，提前安排出发时间；不是步行游城的酒店。 |
-| **3/22–3/23** | **Nerja（内尔哈）** | 1 | [Hotel Los Arcos](https://www.hotelosarcos.com/en/) | **3★**；官网设施横幅标注 FREE PARKING；未核实是否自有、是否封闭、是否可预约或保证车位，须先问酒店 | 在 Nerja 东侧 N-340 附近，官网称距 Burriana 海滩约 700 米；不在欧洲阳台／老城核心区，入住后去老城需额外步行或出租车。不要把免费停车等同于有人看守的车库。 |
-| **3/23–3/25** | **塞维利亚 Seville / Sevilla** | 2 | [Hotel Don Paco](https://www.hoteldonpaco.com/en/) | **3★**；官网当前价格 €21/日（含税），私有停车需预约；两日约 €42，仅作当前计费参考 | 选择历史中心便利性而非为免费停车住得太远；连住两晚、步行游览为主。圣周封路可能影响抵达，预先索取车库入口及当天可通行路线。 |
-| **3/25–3/27** | **马德里 Madrid（Alcobendas 郊区）** | 2 | [Holiday Inn Express Madrid–Alcobendas](https://www.ihg.com/holidayinnexpress/hotels/us/en/madrid/tojma/hoteldetail) | **3★**；IHG 官网确认 Complimentary daily self parking；官方搜索摘要区分免费室外停车与收费室内车库，预订前确认免费区域和是否有位，不承诺室内免费 | 在北部 Alcobendas，不是马德里市中心；以公共交通／出租车进城需额外通勤和费用，3/25 长途抵达晚可取消当晚市区散步。官网说明无本地或机场接驳。 |
-| **3/27–3/28** | **巴塞罗那机场周边 Barcelona / Viladecans** | 1 | [B&B HOTEL Barcelona Viladecans](https://www.hotel-bb.com/en/hotel/barcelona-viladecans) | **3★**；官网当前价格 €8/车/晚，室内停车可在选房后加订，视供应情况；不是免费停车 | 在 Viladecans，适合 BCN 机场前一晚；不在航站楼内，不假设免费接驳。酒店至机场按交通情况另留车程、还车及航站楼转移余量。 |
-| **合计** | | **9** | **7 家酒店** | 停车位及未来收费均需复核 | 3/28 返程，不含当晚住宿 |
+**本次调整：** 原GHT Neptuno、Jaime I、Reyes Ziríes不再作为有报价的主选；改列Turissa、Papa Luna、Sacromonte。塞维利亚改列床型明确的Venecia。Madrid原酒店已重新查到实际双床报价，保留；此前一次搜索显示无房不能代表所有渠道或后续库存。路线和入住日期不变，共7个住宿点、9晚。
 
 ### 选定酒店后的预订与交通提醒
 
@@ -203,15 +204,13 @@
 - **塞维利亚／马德里两晚：**选择同一家连住；出发前确认圣周公共交通班次与末班车。抵达晚时，可以取消当晚市中心散步，不为了完成安排疲劳往返。
 - **机场酒店：**Viladecans 属机场周边城镇，不是航站楼内酒店；未核实酒店提供免费机场接驳，按租车或出租车安排。3/27 提前还车后，另预算到酒店及次晨返机场交通；保留车过夜则按酒店停车价计费。不要把官网理想驾车时长当作登机缓冲。
 
-### 酒店星级／停车资料与核查范围
+### 报价与停车资料来源
 
-- **Hotel GHT Neptuno Tossa & Venus SPA：**[官方设施页](https://www.ghthotels.com/en/hotel-ght-neptuno-tossa-de-mar-spain/facilities)明确标注 Neptuno***、停车需额外付款、车位有限须预约确认，以及进入历史区域需提交车牌；未取得 2027 年停车报价。
-- **Hotel Jaime I：**[酒店官网](https://hoteljaimeipeniscola.com/en/hotel-in-english/)写明停车 additional charge；[官方停车说明](https://hoteljaimeipeniscola.com/parking-espanol/)提示供应受需求影响。3★来自第三方酒店目录／Google 酒店信息，官网本次未找到明确星级文字；预订前复核。旧搜索结果有免费停车说法，与当前官网不符，不采用。
-- **Hotel Reyes Ziríes：**[官方首页](https://www.hotelreyesziries.com/)标注 Hotel Reyes Ziríes***；[设施页](https://www.hotelreyesziries.com/el-hotel-granada/nuestros-espacios/)明确 parking propio、de forma gratuita（酒店自有停车免费）。
-- **Hotel Los Arcos：**[官网](https://www.hotelosarcos.com/en/)HTML设施横幅标注免费停车；[位置介绍](https://www.hotelosarcos.com/en/the-hotel.html)列 N-340 与 Burriana 距离。3★来自第三方分类，本次未找到酒店自述星级（官网客人评论不算认证），应向酒店复核星级和车位。
-- **Hotel Don Paco：**[官网](https://www.hoteldonpaco.com/en/)直接标注 Hotel Don Paco ***、Private parking / Reservation required / 21€/day VAT included；未来收费和是否适用所订渠道须确认。
-- **Holiday Inn Express Madrid–Alcobendas：**[IHG 官方停车页](https://www.ihg.com/holidayinnexpress/hotels/us/en/madrid/tojma/hoteldetail/directions)浏览器核实免费自助停车及场内停车设施；搜索摘要提示室内车库另收费，页面未给出统一现价，故不作固定报价。3★参考 Google 酒店分类，所读 IHG 停车页未列星级，订前复核。
-- **B&B HOTEL Barcelona Viladecans：**[官网](https://www.hotel-bb.com/en/hotel/barcelona-viladecans)明确 3 star hotel 和 8.00€/night per vehicule，说明室内停车可在选房后预订、subject to availability。未核实免费机场接驳。
+- 上表各酒店名称链接均带对应2027年入住／退房、2位成人、1间房和EUR参数，来源为Booking公开页面；报价不是全年起价。最终房型、收费与取消时限以预订确认页为准。
+- Los Arcos和Holiday Inn Express的免费私有停车由本次酒店页面核实；免费不代表可预留或有看守。
+- [B&B官方酒店页](https://www.hotel-bb.com/en/hotel/barcelona-viladecans)此前核实3星及室内停车€8/车/晚、视供应情况；本次客房价不包含另行加订停车。
+- Turissa的2星由酒店页面星级标签核实；Papa Luna的4星Superior来自当前酒店展示。两处偏离三星偏好，且双床仍需酒店确认，故明确列为备选而不是完全匹配结果。
+- 不承诺2027年停车费不变，不默认任何机场酒店提供免费接驳，也未联系酒店或完成任何预订。
 
 ## 5. 圣周、租车与道路提醒
 
