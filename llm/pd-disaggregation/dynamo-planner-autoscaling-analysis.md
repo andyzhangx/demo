@@ -412,7 +412,171 @@ Operator / Kubernetes reconcile
 7. **执行路径**：检查 advisory、DGD/Scaling Adapter 目标，以及 Operator/Kubernetes 是否完成 reconcile。
 8. **实际效果**：副本 Ready 后再验证端到端 TTFT/ITL、吞吐和错误率；模型决策不能代替实际 SLA 验证。
 
-## 10. 源码依据
+## 10. Planner 的指标来源：是否使用 vLLM metrics？
+
+**会利用 vLLM 引擎的运行数据，但核心链路不是“Planner 直接抓取 vLLM `/metrics`，按 GPU 利用率或 waiting requests 阈值扩缩容”。** 必须区分两类数据：
+
+- **vLLM 内部运行数据**：Dynamo 通过 scheduler instrumentation 采集，封装为 FPM 并传给 Planner。
+- **vLLM 原生 Prometheus metrics**：由 Prometheus 采集；Planner 在部分辅助计算中查询，例如 speculative decoding 的 accept length。
+
+此外，业务流量和请求分布主要通过 Dynamo Frontend/Router 的 Prometheus 指标进入 Planner。以下仍以本文固定的源码快照为准。
+
+### 10.1 两条主要采集链路
+
+```text
+Dynamo + vLLM inference Pod
+│
+├─ vLLM InstrumentedScheduler
+│    │  每次 forward pass 的负载、耗时、队列状态
+│    ▼
+│  本地 ZMQ → Dynamo FPM relay → Dynamo event plane
+│                                      │
+│                                      ▼
+│                           Planner FPM subscriber
+│                                      │
+│                           负载判断 / 性能模型更新
+│
+└─ vLLM 原生 Prometheus 指标
+     │
+     ▼
+  Prometheus ───────→ Planner
+                      部分辅助信号，例如 speculative
+                      decoding 的 accept length
+
+Dynamo Frontend / Router
+     │  请求量、输入/输出长度、延迟、缓存命中率
+     ▼
+  Prometheus ───────→ Planner
+                      流量预测 / 吞吐容量计算 / 辅助修正
+```
+
+FPM 路径通过 Dynamo event plane 传输，**不经过 Prometheus**。Prometheus 路径则由 Planner 查询 Prometheus 服务，不是 Planner 自己逐个 HTTP 抓 inference Pod。[6][7][8][9]
+
+### 10.2 FPM 在 vLLM 的哪里产生？
+
+Dynamo 提供了一个 vLLM scheduler：[6]
+
+```python
+dynamo.vllm.instrumented_scheduler.InstrumentedScheduler
+```
+
+它继承 vLLM 的 `AsyncScheduler`，在 forward pass 完成时采集并发布 `ForwardPassMetrics`。主要数据包括：
+
+| FPM 数据 | 来源和用途 |
+| --- | --- |
+| `scheduled_requests` | 从 vLLM 的 `SchedulerOutput` 获取本轮实际调度负载 |
+| `queued_requests` | 从 vLLM waiting queues 获取等待负载 |
+| `sum_prefill_tokens` | 请求负载聚合中的 Prefill token 数，用于估算排队与计算时间 |
+| `sum_decode_kv_tokens` | 请求负载聚合中的 Decode KV token 数，用于估算 ITL 和缩容后 KV 压力 |
+| `wall_time` | forward pass 耗时的近似测量，用来拟合/更新性能模型 |
+| `worker_id`、`dp_rank` | 区分 worker 和 DP rank |
+
+`sum_prefill_tokens`、`sum_decode_kv_tokens` 是请求负载聚合结构中的字段，不应误认为全部都是 FPM 顶层字段。
+
+`wall_time` **不是直接读取 GPU 硬件计时器**：稳态下主要用相邻 `update_from_output()` 完成回调之间的时间估算；idle 后首批使用逐批记录的 `schedule()` 到 `update_from_output()` 时间戳。它是用于性能建模的近似执行时间，不是端到端请求 TTFT。
+
+scheduler 还会发送 heartbeat/snapshot，携带最新等待队列状态。不能仅凭收到 heartbeat 就认定引擎空闲，也不能把 heartbeat 当作一次有效的 GPU 执行耗时样本。
+
+### 10.3 FPM 如何到达 Planner，并影响扩缩容？
+
+发送和接收路径为：
+
+```text
+InstrumentedScheduler
+  → 本地 ZMQ PUB
+  → FpmPublisher relay
+  → Dynamo event plane
+  → Planner FPM subscriber
+```
+
+`FpmPublisher` 从本地 ZMQ 订阅消息，再将消息转发到 event plane；Planner 的 `RuntimeMetricsProvider` 按 Dynamo namespace 和 Prefill/Decode endpoint 创建订阅，保存最新 FPM 和历史观测窗口。[7][8]
+
+这些观测对应前文的扩缩容逻辑：
+
+- **Prefill 扩容**：根据 FPM 队列、负载和性能模型预测 TTFT。
+- **Decode 扩容**：根据 scheduled/queued decode 负载预测 ITL。
+- **缩容**：预测减少一个 worker 后的负载合并结果，检查延迟和 KV 容量。
+- **性能模型更新**：使用实际 forward pass 观测修正容量或延迟估计。
+
+因此，SLA 路径不是简单的：
+
+```text
+vllm:num_requests_waiting > X → 加一个 Pod
+```
+
+而更接近：
+
+```text
+vLLM 的实际调度负载和执行观测
+  → Dynamo 性能模型
+  → 预测 TTFT / ITL / 缩容后 KV 压力
+  → 应用副本下限、预算和生命周期保护
+  → 副本决策
+```
+
+FPM 也可用于吞吐模型的实时调优，并非仅服务于快速负载回路。另一方面，性能建模还依赖必要的引擎能力/容量元数据；不能用一般的 Prometheus 队列或利用率指标直接替代完整输入。
+
+### 10.4 Prometheus 路径：主要查询 Frontend/Router 的流量指标
+
+Planner 的 `PrometheusTrafficProvider` 默认使用 `metrics_source="frontend"`，也支持 `"router"`。[9][10]
+
+| 数据 | 主要作用 |
+| --- | --- |
+| 窗口内请求数量 | 估计和预测请求速率 |
+| 平均输入长度 ISL | 估算 Prefill 工作量 |
+| 平均输出长度 OSL | 估算 Decode 工作量 |
+| 平均 TTFT、ITL | 流量观测与诊断，不能直接等同于快速回路的模型预测值 |
+| 请求耗时 | 流量观测 |
+| KV cache hit rate | 修正缓存带来的实际计算需求 |
+
+Frontend 路径使用 `dynamo_frontend_*` 指标；Router 路径使用对应的 `dynamo_component_router_*` 指标。查询按相应 namespace/model 等标签约束范围，避免将其他部署的流量混入当前容量估计。
+
+这里采集的延迟是基于 histogram 的窗口增量 **`sum/count` 平均值**，不是直接查询 P99。需要区分：
+
+1. Prometheus 中观测到的请求级平均延迟。
+2. FPM 中近似的单次 forward pass 执行时间。
+3. Planner 性能模型预测的 TTFT/ITL。
+
+三者不是同一个数值，也不能互相替代。
+
+### 10.5 直接读取 vLLM 原生 metrics 的明确例子
+
+这个版本的 Planner 在 speculative decoding 辅助计算中，明确查询以下 vLLM 原生 Prometheus counters：[10]
+
+```text
+vllm:spec_decode_num_drafts_total
+vllm:spec_decode_num_accepted_tokens_total
+```
+
+当窗口内数据有效且 drafts 增量为正时，估算：
+
+```text
+accept_length
+  = 1 + 窗口内 accepted tokens 增量 / 窗口内 drafts 增量
+```
+
+该值用于修正 speculative decoding 下的每 token 延迟和相关容量估计。若数据缺失，不能把缺失值解释成“接受长度为零”；查询及消费端有各自的缺失值处理逻辑。
+
+所以两种绝对化说法都不准确：
+
+- “Planner 完全不读 vLLM 原生 metrics”——不准确，存在上述显式查询。
+- “Planner 的扩缩容就是基于 vLLM 原生 `/metrics`”——不准确，核心负载信号主要来自 FPM，业务流量主要来自 Frontend/Router。
+
+### 10.6 Dynamo vLLM inference Pod 的部署检查项
+
+**仅仅启动 vLLM 并暴露 `/metrics`，不足以说明上述 FPM 扩缩容链路已经接通。** 应检查：
+
+1. **FPM 是否启用。** 本版本会根据 `DYN_FORWARDPASS_METRIC_PORT` 是否显式设置，或支持的 `--fpm-trace` / `DYN_FPM_TRACE` 路径，决定是否启用 FPM；trace 激活路径还会检查 worker role 是否受支持。[11]
+2. **scheduler instrumentation 是否生效。** 启用 FPM 后通常注入 `InstrumentedScheduler`。如果已有自定义 `--scheduler-cls`，Dynamo 不会直接覆盖，会给出警告；需确认自定义 scheduler 是否提供兼容的 FPM 能力。
+3. **本地 relay 和 event plane 是否正常。** 确认 scheduler 有发布，relay 可接收/转发，Planner 的 namespace、组件/endpoint 与 worker 对得上。
+4. **Prometheus 是否采集完整。** Frontend/Router 的相关指标需要可查询；使用 speculative decoding 时，相关 vLLM counters 也需要可查询。
+5. **标签和模型范围是否匹配。** Prometheus 有数据不等于 Planner 的查询能匹配到数据，应核对 namespace、model、组件/endpoint 等过滤条件。
+6. **扩缩容回路是否开启。** 本版本 SLA 默认开启吞吐回路、关闭快速负载回路。有 FPM 数据，不等于已经开启快速负载扩缩容。
+7. **诊断原因是什么。** 出现 `no_fpm_data`、`missing_engine_metadata`、`insufficient_data` 等时，分别检查传输链路、元数据和模型预热，不要只检查 vLLM `/metrics` 是否返回 HTTP 200。
+
+**总结：Dynamo Planner 会利用 vLLM 的实时运行状态，但核心负载信号主要通过“scheduler instrumentation → FPM event stream”进入 Planner；业务流量主要来自 Frontend/Router 的 Prometheus 指标，部分辅助信号才直接来自 vLLM 原生 metrics。**
+
+## 11. 源码依据
 
 所有引用固定到同一源码快照，避免 `main` 后续变化导致语义漂移。
 
@@ -427,3 +591,17 @@ Operator / Kubernetes reconcile
 - [3 — Throughput-based：容量计算、变化上限和副本下限][3]
 - [4 — 状态机：启动状态与 GPU 预算保护][4]
 - [5 — Kubernetes connector：副本权威来源与写入路径][5]
+
+[6]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/vllm/instrumented_scheduler.py#L4-L93
+[7]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/lib/llm/src/fpm_publisher.rs#L100-L175
+[8]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/environment/metrics_provider/runtime_provider.py
+[9]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/environment/metrics_provider/prometheus_traffic_provider.py#L157-L214
+[10]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/monitoring/traffic_metrics.py
+[11]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/vllm/args.py#L353-L454
+
+- [6 — vLLM InstrumentedScheduler：FPM 采样与计时方式][6]
+- [7 — FPM relay：本地 ZMQ 转发到 Dynamo event plane][7]
+- [8 — Planner RuntimeMetricsProvider：FPM 订阅与观测窗口][8]
+- [9 — PrometheusTrafficProvider：流量指标采集][9]
+- [10 — Prometheus 查询：Frontend/Router 指标和 vLLM accept length][10]
+- [11 — vLLM FPM 启用条件及 scheduler 注入][11]
