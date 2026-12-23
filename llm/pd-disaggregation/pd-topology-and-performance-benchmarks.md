@@ -1,4 +1,4 @@
-# P/D 分离拓扑与单节点性能测试：配置、公开报告和收益边界
+# P/D 分离拓扑与性能测试：单节点、多节点报告及收益边界
 
 本文补充 [开源 P/D 与自动扩缩容对比文档第 15.1 节](./oss-autoscaling-comparison.md#151-三组有明确硬件与配置说明的官方测试)，包含以下内容：
 
@@ -6,10 +6,12 @@
 - **第 6 节：Dynamo 单节点性能对照**。整理同为 8 GPU 的 aggregated 与 P/D 分离测试结果、方法限制及单节点评估建议。
 - **第 7 节：其他单节点公开报告**。包括 AMD/vLLM MORI-IO、DistServe、UIUC/IBM 的同资源对照，并区分 semi-PD 和多节点归一化结果。
 - **第 8 节：单节点 P/D 是否有正向性能提升**。按指标、对照口径和负载条件总结证据，并给出 KAITO 测试建议。
+- **第 9 节：多节点公开报告**。包括 Mooncake/SGLang、llm-d、Dynamo，并区分直接对照、阶段容量、KV 微基准与拓扑优化。
+- **第 10 节：单节点与多节点的综合分析**。分析隔离收益、跨节点成本、公平比较方法和 KAITO 双节点实验矩阵。
 
 各组测试来自不同项目和实验条件，不能跨表直接比较性能，也不能把其他项目的数据当作 llm-d 或 KAITO 的实测结果。
 
-> **结论先行：单节点多 GPU P/D 有公开的正向性能证据，最明确的是指定延迟门槛下的 goodput 提升；但不保证原始吞吐、TTFT、TPOT 或能效同时改善。AMD 的 8×MI300X 同 GPU 预算案例在指定负载下，延迟达标请求由 30/100 提高到 73/100；Dynamo 和 2×A100 对照则展示了 P/D 不占优的指标或条件。不能用一个加速倍数概括所有单节点部署。**
+> **结论先行：单节点多 GPU P/D 有公开的正向性能证据，最明确的是指定延迟门槛下的 goodput 提升；但不保证原始吞吐、TTFT、TPOT 或能效同时改善。AMD 的 8×MI300X 同 GPU 预算案例在指定负载下，延迟达标请求由 30/100 提高到 73/100；Dynamo 和 2×A100 对照则展示了 P/D 不占优的指标或条件。不能用一个加速倍数概括所有单节点部署。多节点也有正向证据：llm-d 双节点同 16 GPU 对照在中等并发下吞吐更高，Mooncake 双 A10 对照在吞吐接近时平均 ITL 降低约 30%，但部分 TTFT 指标变差。各报告不足以直接证明多节点 P/D 比单节点 P/D 更快。**
 
 核对日期：2026-12-23。
 
@@ -503,7 +505,210 @@ NVIDIA Dynamo 官方 `gpt-oss-120b` recipe 明确给出了 **单节点 8×B200**
 
 **最终结论：单节点 P/D 可以有正向性能提升，当前引用中最直接的同资源正向证据是 AMD 的 SLO 达标/goodput 案例；是否值得用于 KAITO，应以目标模型、真实负载、同 GPU 预算和统一 SLO 下的复测结果决定，而不是默认启用或直接套用公开倍数。**
 
-## 9. 参考资料
+## 9. 多节点 P/D 性能测试报告
+
+以下按证据类型区分 **P/D vs 混部对照**、**多项优化叠加的系统收益**和**P/D 内部传输/拓扑优化**。节点数指物理部署规模，`per-node` 只是归一化单位，不能用来认定实验是单节点。
+
+### 9.1 Mooncake + SGLang：两个 A10 节点上的直接对照
+
+来源：[SGLang PD Disaggregation Performance](https://kvcache-ai.github.io/Mooncake/performance/sglang/sglang-benchmark-results-v1.html#pd-disaggregation-vs-regular-sglang)。该页面同时包含新的 H20 KV 传输测试和较早的 A10 P/D 对照，二者是不同实验，不能混用硬件、软件版本或指标。
+
+A10 对照使用 **两台 A10 服务器**和 `Qwen2.5-7B-Instruct-GPTQ-Int4`，比较 **1P1D** 与 **两个普通混部实例**。页面提供每组的 TP 设置，但未单列每台服务器完整装机 GPU 数；按两个实例各自 TP4 / TP2 计算，参与模型执行的 GPU 分别为 8 / 4 张，不应将其写成已披露的服务器总卡数。
+
+| 项目 | 场景 A | 场景 B |
+| --- | --- | --- |
+| 请求到达率 | 1 req/s | 4 req/s |
+| 输入 / 输出长度 | 8192 / 512 tokens | 2048 / 512 tokens |
+| 每个实例 TP | 4 | 2 |
+| 请求数 | 50 | 200 |
+| 比较方式 | 1P1D vs 2 Regular | 1P1D vs 2 Regular |
+
+| 场景 | 指标 | 两个混部实例 | 1P1D |
+| --- | --- | ---: | ---: |
+| A | 输出吞吐（tok/s） | 427.65 | 407.59 |
+| A | 平均端到端延迟（ms） | 4586.54 | 3413.86 |
+| A | 平均 TTFT（ms） | 767.18 | 732.54 |
+| A | P99 TTFT（ms） | **1264.88** | 2952.57 |
+| A | 平均 ITL（ms） | 10.30 | **7.23** |
+| A | P99 ITL（ms） | 12.73 | **10.76** |
+| B | 输出吞吐（tok/s） | 1223.03 | 1215.17 |
+| B | 平均端到端延迟（ms） | 11683.15 | 11519.24 |
+| B | 平均 TTFT（ms） | **310.01** | 1111.94 |
+| B | P99 TTFT（ms） | **720.91** | 2725.89 |
+| B | 平均 ITL（ms） | 25.74 | **17.06** |
+| B | P99 ITL（ms） | 294.89 | **19.72** |
+
+**结果解读：**
+
+- 平均 ITL 分别下降约 **29.8% / 33.7%**；输出吞吐分别下降约 **4.7% / 0.6%**。支持“吞吐接近时，P/D 可改善 Decode 延迟”，不支持“所有指标同时变好”。
+- 场景 B 的 P99 ITL 显著改善，但平均 TTFT 从 **310.01 ms 增至 1111.94 ms**，约为原来的 **3.59 倍**。首 token 延迟和流式输出平稳性是不同目标。
+- 场景 A 平均 TTFT 略好，但 P99 TTFT 明显变差；仅汇报平均值会掩盖这个代价。
+- 原文没有给出固定联合 SLO 下的达标请求数或 goodput，因此不能仅凭 ITL 改善推出 goodput 提升多少。
+- 两组输入长度、TP、请求率均不同，应分别与各自混部基线比较，不能把 A→B 当成单变量扩展曲线。
+- 样本分别为 50 / 200 请求，尾延迟结果的稳定性仍需更长测试和重复运行验证；这是较早实现的有限规模结果，不代表当前所有 SGLang 版本。
+
+### 9.2 Mooncake + SGLang：双 H20 节点的 KV 传输微基准
+
+同一报告的另一部分明确披露：**2 节点 × 8 H20-3e 143GB = 16 GPU**，每节点 4 个 ConnectX-7 400GbE 端口，跨节点 RoCE v2，1P1D、两端 TP8。
+
+| 项目 | 配置或结果 |
+| --- | --- |
+| 模型 | `Qwen3-235B-A22B-Instruct-2507`，BF16 |
+| SGLang / Mooncake | `43124cdd` / `6e3a11b9`，页面标注 2026-07-15 拉取 |
+| 缓存与调度 | HiCache、radix cache、chunked prefill 均关闭 |
+| 测试 | 每个输入长度 50 请求，输出 128 tokens，`max-concurrency=1` |
+| 32,768-token 输入的 KV 大小 | 12.62 GB |
+| KV 传输时间 | 76.78 ms |
+| 传输带宽 | 164.33 GB/s |
+| 相对每节点 4×400GbE 的线速利用率 | 82.2% |
+| 总 TTFT | 3260.14 ms |
+| KV 传输占 TTFT 比例 | 约 2.4% |
+
+**证据范围：**证明该配置下跨节点 KV 搬运可高效完成；**不是 P/D vs 混部性能对照，也不是高并发网络压力测试**。特别是 `request-rate=inf` 同时受 `max-concurrency=1` 限制，不能把它解读为无限并发。多个 P/D worker 同时传输时的网络争用仍需单独测量。
+
+### 9.3 llm-d Llama-Scout：双节点、同 16 GPU 预算的对照
+
+来源：[llm-d v0.2: Our First Well-Lit Paths](https://llm-d.ai/blog/llm-d-v0.2-our-first-well-lit-paths)，2025-07-29。
+
+| 项目 | 配置 |
+| --- | --- |
+| 硬件 | **2 节点 × 8 H200 = 16 GPU**，InfiniBand |
+| 模型 | Llama-Scout |
+| 混部 | **4 replicas × TP4** |
+| P/D | **4P × TP2 + 2D × TP4** |
+| 资源口径 | 两者均使用 16 GPU |
+| 报告形式 | 每用户输出速度与每 GPU 吞吐的 Pareto 曲线；每个点对应一个并发量 |
+
+报告指出：**中等并发、尤其约 64–128 个并发请求时，P/D 的每 GPU 吞吐显著更高**；曲线两端的配置表现可能接近。正文没有提供统一加速倍数，本文不估读图线来构造“固定提升 2×”之类的结论。
+
+这是较贴近 KAITO 的 Kubernetes/vLLM 双节点同资源案例，但 P/D 同时调整了实例数量与 TP：它衡量的是两个可部署拓扑的整体表现，不是仅切换阶段分离、其他参数全部相同的实验。正文也未在该图旁完整列出每次运行的所有参数，复现时需从对应版本的配置与 benchmark 材料补齐。
+
+### 9.4 SGLang DeepSeek-V3：12 节点的 P/D + EP 联合优化
+
+来源：[SGLang 大规模 EP + P/D 报告](https://www.lmsys.org/blog/2025-05-05-large-scale-ep/)，2025-05-05。
+
+- **平台**：12 节点，每节点 8×H100，合计 96 GPU，InfiniBand。
+- **模型**：DeepSeek-V3。
+- **基线**：`TP16 × 6`，每两个节点组成一个独立实例组，并使用 DP attention。
+- **优化方案**：P/D、大规模 EP、DeepGEMM、DeepEP、two-batch overlap、EPLB 等。
+
+报告的 Performance Analysis 部分对两个阶段进行了**独立容量测试**：测试某阶段时假定另一阶段有无限资源，以便尽可能加载被测阶段。
+
+| 阶段 | 被测规模 | 报告结果 |
+| --- | --- | --- |
+| Prefill | 4 节点，32 H100，EP32 | 输入长度 1K / 2K / 4K 时分别为 **57,674 / 54,543 / 50,302 input tok/s/node**；所测场景最高约 **3.3×** TP16 基线 |
+| Decode | 9 节点，72 H100，EP72 | 2K 输入时 **22,282 output tok/s/node**，约 **5.2×** TP16 基线 |
+
+**不能省略的限定：**
+
+1. 4 节点 Prefill 与 9 节点 Decode 是不同阶段实验，不能简单相加成一个“13 节点端到端部署”，也不能声称两个容量数字在同一完整服务链上同时达到。
+2. 每节点吞吐是多节点实验的归一化结果，不能当作单节点独立运行性能；页面开头的约 52.3k / 22.3k 摘要也不应替代详细方法里的阶段与配置说明。
+3. 原文将 Prefill 的大量收益归因于 DeepGEMM 和 overlap，将 Decode 的大量收益归因于 EP 释放权重显存后支持约 4 倍 batch。**不能写成“P/D 单独提升 5.2×”。**
+4. 另列的 `simulated MTP` 与 `simulated perfect EPLB` 是模拟接受率/负载平衡条件，必须与默认实测分开，不能当作已部署生产能力。
+5. 该报告有助于理解大规模 MoE 的整体优化，不提供只改变 P/D 的干净消融或统一请求级 SLO goodput 对照。
+
+### 9.5 NVIDIA Dynamo：64×GB200 的大规模结果，物理节点数未披露
+
+来源：[Dynamo 0.4 性能报告](https://developer.nvidia.com/blog/dynamo-0-4-delivers-4x-faster-performance-slo-based-autoscaling-and-real-time-observability/)，2025-08-13。
+
+- **模型**：DeepSeek-R1 671B。
+- **平台**：GB200 NVL72，测试使用 **64 GPU**；推理引擎为 TensorRT-LLM + Dynamo。
+- **结果**：官方报告相同 GPU 预算下，P/D 的 **tokens/s/GPU 提升 2.5×**，并提供 64-GPU 性能复现脚本入口。
+
+这是一项有价值的大规模分布式 P/D 官方结果，但**文章未明确此次实验的物理节点数和完整 P:D 分配**。本文保留此证据缺口：不能写成 64 节点、不能把整架 NVL72 的 72 GPU 当作此次规模，也不能仅凭 NVL72 产品名推导部署节点数。它不是本文“节点数已核实”案例的替代品。
+
+同文还有两个不同口径，不能混用：
+
+- gpt-oss-120b 的最高 **4× interactivity** 是另一模型、8×B200 的测试，不是 DeepSeek 64 GPU 的吞吐收益。
+- AIConfigurator 的 **512 GPU、2.36×** 示例基于预测量数据与性能建模，不是完整 512-GPU 集群实测报告。
+
+### 9.6 llm-d 双节点拓扑优化：P/D 内部性能，不是分离收益
+
+来源：[Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)。配置解释见本文第 1–5 节。
+
+| 项目 | 配置或结果 |
+| --- | --- |
+| 平台 | 2 个 GKE A3 Ultra 节点，每节点 8×H200，共 16 GPU |
+| 模型 | `gpt-oss-120b` |
+| P/D | 8P×TP1 + 2D×TP4，每节点 4P + 1D |
+| 负载 | 输入 5000 / 输出 250 tokens，45 QPS，120 秒，共 5400 请求 |
+| 已验证 RDMA、默认配对的平均 TTFT | 1.157 s |
+| topology-scored pairing 原型的平均 TTFT | 0.33 s |
+| 两组吞吐 | 均约 44 req/s |
+
+约 **3.5× 的 TTFT 改善来自同一 P/D 架构内部的拓扑与路由配对优化**，不是 P/D vs 混部。两档采用同一个 deployment，每个配置只有一轮 120 秒实验；原型 scorer 不包含在公开复现路径中。强制 TCP fallback 的对照中还出现 436/5400 请求超时，说明服务仍可接收请求不代表 KV 传输健康。
+
+多节点部署也不意味着每条请求的 KV 都必须跨节点；同节点配对比例、GPU/NIC 对齐和实际传输路径都会影响结果。
+
+## 10. 综合分析：多节点何时比混部更值得，如何与单节点比较？
+
+### 10.1 证据矩阵：不要把不同类型的收益放在同一排行榜
+
+| 案例 | 资源与基线 | 证据类型 | 可以得出的结论 |
+| --- | --- | --- | --- |
+| Mooncake/SGLang 双 A10 | 两服务器，1P1D vs 两个普通实例，每组 TP 相同 | 端到端 P/D 对照，有 TTFT/ITL 和吞吐原始数值 | 吞吐接近时 ITL 改善约 30%，但 TTFT 尤其尾部可能变差 |
+| llm-d Llama-Scout 双 H200 节点 | 同为 16 GPU，混部 TP4 vs P TP2 / D TP4 | 同资源拓扑对照，Pareto 曲线 | 中等并发下 P/D 有每 GPU 吞吐收益，无通用固定倍数 |
+| SGLang DeepSeek-V3 | 96 H100 集群；分别测 4 节点 P 和 9 节点 D | P/D + EP + kernel 联合优化及阶段容量 | 大规模系统有显著正向结果，不能全部归因于 P/D 或视为联合端到端吞吐 |
+| Dynamo DeepSeek-R1 | 64 GB200，同 GPU 预算；物理节点数未知 | 厂商大规模对照 | 报告 2.5× tokens/s/GPU，但部署与 SLO 细节需继续核对 |
+| Mooncake 双 H20 | 16 GPU，单并发，无混部基线 | KV 传输微基准 | 该场景传输开销较小，不证明完整服务吞吐收益 |
+| llm-d gpt-oss 双 H200 节点 | 同一 P/D deployment，不同路由配对 | P/D 内部优化 | 网络/拓扑配置可显著影响 TTFT，不是分离本身的加速 |
+
+**综上，多节点 P/D 确实存在正向吞吐或延迟结果，但没有一个案例证明在所有负载、所有延迟指标上全面优于混部。** 尤其不能比较单节点 AMD 的 goodput 倍数与多节点 SGLang 的阶段 tok/s 倍数，然后得出“多节点更快几倍”。
+
+### 10.2 性能收益与新增成本分别是什么？
+
+以下是用于实验设计的工程分析，不是各报告已经验证的普遍规律。
+
+**潜在收益：**
+
+- 隔离 Prefill 对 Decode 的干扰，在持续有新输入到达时改善 ITL 稳定性。
+- 更大的 GPU 池允许细调 P:D 配比、TP/PP/EP 和 batch，使不同阶段不必共用同一种资源配置。
+- 对大模型/MoE，可以将 P/D 与更合适的 EP 等策略组合，但此时应把结果标为联合优化。
+
+**新增成本：**
+
+- KV 跨节点传输的带宽、排队、注册/同步和连接管理成本；高并发还可能与 EP/TP 通信竞争网络资源。
+- 请求经过两阶段队列与路由，Decode 的排队改善不保证 TTFT 更低。
+- 两侧权重副本、显存预留、P:D 不平衡、资源碎片和故障处理增加实际成本。
+- 拓扑放置和 transport fallback 会改变数据路径；不能用“配置里开启 RDMA”代替运行时验证。
+
+因此，判断依据不是“网络够快就一定有收益”，而是：**在同 GPU 预算和相同业务约束下，隔离与阶段专用配置带来的服务能力收益，是否超过网络、排队、显存和调度成本。**
+
+### 10.3 单节点与多节点要怎么公平比较？
+
+现有报告使用不同模型、硬件和负载，**不能从它们直接得出单节点 P/D 与多节点 P/D 的优劣排名**。要研究节点边界本身的影响，需要控制：
+
+1. 同一 checkpoint、精度、推理引擎版本、TP/EP、总 GPU 数以及缓存/speculative decoding 设置。
+2. 同一输入/输出分布、请求到达模式、缓存命中与预热状态。
+3. 尽可能相同的 P:D 和实例配置，只改变同节点/跨节点放置；如果硬件或模型容量使这种对照不可行，应明确这是不同部署方案的比较，而不是网络开销消融。
+4. 同时测量 KV 传输字节数、时间分布、NIC 利用率、排队与 SLO goodput；不能只看带宽峰值或平均 token/s。
+
+同样，**同 GPU 总量不等于完全控制变量**：llm-d 比较不同 TP/实例布局，AMD 案例的 batch 参数不同，DistServe 的结果又按 GPU 归一化。各自回答的问题不同，但只要口径写清，都可作为有用证据。
+
+### 10.4 面向 KAITO 的双节点测试建议
+
+优先从两个同型号 GPU 节点开始，固定总预算，依次建立以下测试，而不是直接追求论文最大倍数：
+
+| 测试 | 主要目的 |
+| --- | --- |
+| 混部多个完整实例，合理 TP 和 chunked prefill 调优 | 建立强基线，避免只战胜未调优配置 |
+| 跨节点 1P1D，与混部尽量使用相同每实例 TP | 观察分离带来的干扰变化及 KV 开销 |
+| 多个 P/D 实例，扫描 P:D 配比和 TP | 比较调优后的实际容量，并记录所有参数差异 |
+| 相同 P/D 配置下比较默认配对与 topology-aware 配对 | 分离路由/放置优化收益，不归到 P/D 开关收益 |
+| 独立进行 KV 传输与网络健康测试 | 检查真实 RDMA 路径和争用，不将微基准替代端到端测试 |
+
+验证时覆盖低、中、高到达率，以及长输入/短输出、短输入/长输出、混合长度与缓存状态。模型装不进单节点时，不强行构造不可运行的对照；改用满足容量约束的方案并注明资源差异。
+
+最终同时报告：
+
+- 相同 TTFT + ITL/TPOT SLO 下的 goodput，明确每请求约束及统计定义；原始吞吐另列。
+- TTFT、ITL/TPOT、端到端延迟的 P50/P95/P99，拒绝、超时、错误与有效输出数量。
+- 两阶段队列、实际 P/D GPU 分配、KV 传输、GPU/NIC 利用率，以及同节点配对比例。
+- 足够长的稳态窗口、重复实验及波动；显式记录软件版本、offload、缓存、batch 和 speculative decoding 配置。
+
+**建议结论口径：如果主要业务痛点是流式输出抖动，多节点 P/D 很值得评估；如果痛点是首 token 或低负载成本，则必须特别检查新增排队与 KV 传输。采用与否应由同资源、同 SLO 的实测净收益决定，不能由“多节点”或“P/D”标签决定。**
+
+## 11. 参考资料
 
 1. [原始测试博客：Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)。测试配置、负载、传输和拓扑优化结果来自此文。
 2. [llm-d P/D guide（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/pd-disaggregation/README.md)。包含默认 1P TP1 + 1D TP4、部署流程与 connector 说明。
@@ -519,3 +724,7 @@ NVIDIA Dynamo 官方 `gpt-oss-120b` recipe 明确给出了 **单节点 8×B200**
 12. [Revisiting Disaggregated Large Language Model Serving for Performance and Energy Implications，v1](https://arxiv.org/html/2601.08833v1)。单节点 2×A100、同资源混部基线、KV 传输路径和能耗研究。
 13. [semi-PD 论文 v1](https://arxiv.org/html/2504.19867v1)。SM 级计算分离与统一存储，不能直接等同于不同 GPU 的传统 P/D。
 14. [SGLang 大规模 PD + EP 报告](https://www.lmsys.org/blog/2025-05-05-large-scale-ep/)。12 节点 / 96×H100 的 per-node 数据不属于单节点独立测试。
+
+15. [Mooncake / SGLang P/D 性能报告](https://kvcache-ai.github.io/Mooncake/performance/sglang/sglang-benchmark-results-v1.html)。两个 A10 节点的混部对照，以及独立的双 H20 节点 KV 传输微基准。
+16. [llm-d v0.2 性能报告](https://llm-d.ai/blog/llm-d-v0.2-our-first-well-lit-paths)。Llama-Scout、双 8×H200 节点、相同 16 GPU 预算下的混部与 P/D Pareto 曲线。
+17. [Dynamo 0.4 性能报告](https://developer.nvidia.com/blog/dynamo-0-4-delivers-4x-faster-performance-slo-based-autoscaling-and-real-time-observability/)。DeepSeek-R1 671B、64×GB200 的 2.5× 每 GPU 吞吐结果；物理节点数未披露，需区别同文其他模型与预测示例。
