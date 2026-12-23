@@ -2,6 +2,8 @@
 
 调研日期：**2026-12-14**；AIBrix 与官方示例索引补充于 **2026-12-15**；KAITO PR #2503 的 CRD field / annotation 详细分析补充于 **2026-12-16**；P/D 固定比例与动态配比的研究及公开测试补充于 **2026-12-17**。
 
+**公开 P/D benchmark 的节点数、GPU 配置与证据边界补充于 2026-12-23，见第 15 节。**
+
 本文对比 KServe、llm-d、Kubernetes LeaderWorkerSet/DisaggregatedSet、NVIDIA Dynamo 和 AIBrix 的 P/D autoscaling API、指标、伸缩目标与控制权，并讨论对 KAITO MultiRoleInference（MRI）的参考意义。
 
 **范围：**依据官方 API、文档、示例和测试进行静态调研，未部署这些项目或执行性能测试。示例中的阈值不是通用建议；主分支能力不等于所有已发布版本都支持。本文不修改 KAITO 的运行时实现。
@@ -1251,3 +1253,50 @@ HTTPRoute → 同一个 InferencePool
 6. **效果验证：**在相同硬件、role policies、workload 和预算约束下，对比 Independent、Coordinated 无 ratio、Coordinated 固定 ratio 的 SLO、GPU-hour、到 Ready 延迟与振荡；尤其观察瓶颈变化时固定比例引入的闲置容量。本文不预设固定比例比动态比例性能更好。
 
 **推荐初版：`mode: Coordinated` 加可选 `ratio`，一次一组，任一侧触发扩容、两侧共同允许缩容；严格约束计划目标，允许执行和 Ready 状态安全收敛。** 这样简化的是决策维度和用户 API，不是削弱 single-writer、drain 或失败恢复要求。
+
+
+## 15. 公开 P/D Benchmark：节点规模、GPU 配置与结果边界
+
+**补充日期：2026-12-23。** 以下整理官方公开测试，不是本文作者执行的 benchmark。重点区分物理节点数、GPU 总数、角色实例数与每实例并行度；不能用 GPU 数直接推算节点数，也不能把服务性能测试当作动态 autoscaling 对固定比例 autoscaling 的直接验证。
+
+### 15.1 三组有明确硬件与配置说明的官方测试
+
+| 项目 / 模型 | 节点与 GPU | Aggregated / P/D 配置 | 公开结果 | 证据范围 |
+| --- | --- | --- | --- | --- |
+| **llm-d：Llama-Scout** | **2 节点 × 8 H200 = 16 GPU**，InfiniBand | Aggregated：**4 replicas × TP4**；P/D：**4P × TP2 + 2D × TP4**，两者均使用 16 GPU | 中等并发、尤其 **64–128 个并发请求**时，P/D 的每 GPU 吞吐更高；正文没有给出一个统一提升倍数 | **同 GPU 预算、明确双节点的 P/D vs aggregated 对比**；不能从曲线自行概括成所有并发下的固定倍数 |
+| **NVIDIA Dynamo 0.4：DeepSeek-R1 671B** | **GB200 NVL72 平台上使用 64 GPU**；文章未明确物理节点数 | TensorRT-LLM；相同 GPU 预算下比较 aggregated 与 disaggregated serving；文章提供 64-GPU 复现脚本链接 | 官方报告 **2.5× throughput（tokens/sec/GPU）** | 是具体模型与配置下的官方性能结果；**64 GPU 不应写成 64 节点，也不能按整架 72 GPU 改写测试规模** |
+| **llm-d：gpt-oss-120b 拓扑优化** | **2 个 GKE A3 Ultra（a3-ultragpu-8g）节点 × 8 H200 = 16 GPU** | **8P × TP1 + 2D × TP4**；每节点 4 个 P worker 和 1 个 D worker | 已验证 RDMA、默认路由时 mean TTFT **1.157 s**；原型 topology-scored pairing 为 **0.33 s**，约 **3.5×** 改善，吞吐均约 **44 requests/s** | **P/D 内部拓扑与配对优化**，不是 P/D vs aggregated；不能把 3.5× 写成分离本身的收益 |
+
+来源：
+
+1. [llm-d v0.2: Our First Well-Lit Paths（2025-07-29）](https://llm-d.ai/blog/llm-d-v0.2-our-first-well-lit-paths)：Llama-Scout 的双节点 H200 配置、Pareto 曲线及并发范围。
+2. [Dynamo 0.4 Delivers 4x Faster Performance, SLO-Based Autoscaling, and Real-Time Observability（2025-08-13）](https://developer.nvidia.com/blog/dynamo-0-4-delivers-4x-faster-performance-slo-based-autoscaling-and-real-time-observability/)：DeepSeek-R1 671B 的 2.5× throughput 及复现入口。
+3. [Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)：gpt-oss-120b 的部署、传输与路由优化实验。
+
+### 15.2 llm-d 双节点拓扑测试的工作负载与复现限制
+
+第三组测试使用：
+
+- Serving image：`vllm/vllm-openai:v0.23.0`。
+- 固定 **5,000 input tokens / 250 output tokens**。
+- Offered load：**45 QPS，持续 120 秒，共 5,400 个请求**；随后 drain，客户端 timeout 为 300 秒。
+- 压测入口：`inference-perf`，通过 `llm-d-benchmark` harness 执行。
+- 每个配置是一轮 120 秒测试，最高两档使用同一个 deployment；公开指南可复现其余步骤，**prototype scorer 不包含在该复现路径中**。
+
+因此，这组结果适合说明 **GPU/NIC 对齐、实际 RDMA 通道和 P/D 路由配对会影响 TTFT**，而不是证明一个通用 autoscaling 策略优于另一策略。文章强制 TCP fallback 的对照中，5,400 个请求有 436 个超时，也说明仅看服务“仍能接收请求”不足以判断跨节点 KV 传输是否健康。
+
+### 15.3 不应混用的性能数字
+
+- **Dynamo 0.4 的 gpt-oss-120b：8 B200、最高 4× interactivity**：它与 DeepSeek 的 2.5× throughput 是不同模型、指标和配置；8 GPU 本身不能证明是多节点测试。
+- **Dynamo 官网的最高 50× MoE throughput**：对比的是 **GB300 NVL72 + Dynamo 与 Hopper-based systems**，涉及硬件代际和完整软件栈，**不是相同硬件下仅打开 P/D 的 50× 收益**。来源：[Dynamo 官方概览](https://developer.nvidia.com/dynamo)。
+- 阅读其他 NVIDIA 发布材料时，必须保留其 **projected performance / simulation** 标签：例如发布期 DeepSeek 30× 的 projected 结果，以及架构文章中的 6× MoE / 3× dense 仿真结果，不能归为实机测量。
+- 论文中的真实硬件微基准、模拟的大集群结果、服务吞吐以及 autoscaler 的资源节省分别回答不同问题；不能仅因为都涉及 P/D 就放在同一个“性能提升倍数”列里排名。
+
+### 15.4 对 KAITO 验证方案的启示
+
+1. **双节点基线优先参考 llm-d Llama-Scout**：其节点数、GPU 型号、并行度与等预算 baseline 都有明确说明。可借鉴测试结构，但不是承诺 KAITO 会获得相同收益。
+2. 同时报告 **P/D 实例数、TP/PP/EP、各角色 GPU 数、节点放置与互联**；例如 `4P × TP2 + 2D × TP4` 的实例比例是 2:1，GPU 分配却是 8:8，不能只写一个 P:D 比例。
+3. 对比 aggregated 与 P/D 时固定模型、精度、输入/输出长度分布、GPU 预算及 SLO，并单列 prefix caching、speculative decoding、EP 与通信后端，避免把叠加优化全部归因于 P/D。
+4. 对比第 14 节的固定比例与动态角色容量时，还需加入随时间变化的负载，记录 **SLO 达标吞吐、TTFT、ITL、GPU-hour、扩容至 Ready 延迟、振荡和 drain 安全性**。上述静态容量 benchmark 不能替代这一步。
+
+**引用建议：**要说明“明确双节点、相同 GPU 预算下 P/D 的收益”，引用 llm-d Llama-Scout；要引用有量化倍数及复现入口的大 GPU 配置，引用 Dynamo DeepSeek-R1 671B；要说明跨节点 P/D 的网络与路由优化空间，引用 llm-d gpt-oss-120b 拓扑测试，并保留其原型与单轮测试限制。
