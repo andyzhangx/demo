@@ -1,10 +1,15 @@
-# llm-d P/D 配置解读：8P × TP1 + 2D × TP4
+# P/D 分离拓扑与单节点性能测试：llm-d TP 配置和 Dynamo 对照
 
-本文补充 [开源 P/D 与自动扩缩容对比文档第 15.1 节](./oss-autoscaling-comparison.md#151-三组有明确硬件与配置说明的官方测试)，解释 llm-d `gpt-oss-120b` 测试中的实例数量、张量并行度、GPU 分配和实际配置方式。
+本文补充 [开源 P/D 与自动扩缩容对比文档第 15.1 节](./oss-autoscaling-comparison.md#151-三组有明确硬件与配置说明的官方测试)，包含两部分：
+
+- **第 1–5 节：llm-d 双节点配置解读**。解释 `gpt-oss-120b` 测试中的实例数量、TP1/TP4 张量并行度、GPU 分配和实际配置方式。
+- **第 6 节：Dynamo 单节点性能对照**。整理同为 8 GPU 的 aggregated 与 P/D 分离测试结果、方法限制及单节点评估建议。
+
+两组测试来自不同项目和实验条件，不能跨表直接比较性能，也不能把 Dynamo 数据当作 llm-d 的实测结果。
 
 核对日期：2026-12-23。
 
-> **一句话：16 张 GPU 平均分给 Prefill 和 Decode；Prefill 使用 8 个单卡实例分担输入计算，Decode 使用 2 个四卡实例协同生成输出。`replicas` 控制实例数量，`--tensor-parallel-size` 控制实例内部并行度，GPU resources 和调度策略负责实际资源及节点布局。**
+> **llm-d 案例一句话：16 张 GPU 平均分给 Prefill 和 Decode；Prefill 使用 8 个单卡实例分担输入计算，Decode 使用 2 个四卡实例协同生成输出。`replicas` 控制实例数量，`--tensor-parallel-size` 控制实例内部并行度，GPU resources 和调度策略负责实际资源及节点布局。**
 >
 > 原博客公开了测试规模与结果，但没有给出 TP1/TP2/TP4/TP8 的完整对照。下文将“原始测试事实”“采用这种布局的技术考虑”和“当前部署配置示例”分开描述，不能据此断言 TP4 是全局最优。
 
@@ -273,10 +278,80 @@ spec:
 - [ ] 在同一输入/输出长度分布、并发与 SLO 下比较不同 TP/副本组合。
 - [ ] 同时观察 TTFT、TPOT/ITL、吞吐、排队、KV 占用和错误率。
 
-## 6. 参考资料
+## 6. 单节点也能做 P/D 分离性能测试吗？
+
+**可以。P/D 分离是计算阶段与服务实例的分离，不要求 Prefill 和 Decode 位于不同节点。** 在同一台多 GPU 机器上，可以把部分 GPU 分配给 Prefill，其余 GPU 分配给 Decode，再由 KV connector 传输缓存。本节是单节点多 GPU 测试，不是单 GPU 共享运行测试。
+
+NVIDIA Dynamo 官方 `gpt-oss-120b` recipe 明确给出了 **单节点 8×B200** 和 **单节点 8×H200** 上 aggregated（每个实例都承担 P/D）与 disaggregated（专用 P/D 实例）的实测对照。P/D 部署通过 `podAffinity` 将 workers 放在同一节点，设计为使用节点内 NVLink NIXL 路径；实际部署仍需验证运行时传输方式。
+
+> **证据边界：这是实际硬件测得的 synthetic-acceptance throughput proxy，不是生成有效回答的完整推理 benchmark。** 官方说明 EAGLE3 使用合成接受率，输出内容无效，仅用于相对性能比较。下面的数值必须连同此限制引用。
+
+### 6.1 来源、模型和测试条件
+
+来源固定到 Dynamo 提交 [`45c1e13bb79853b7c247cafb923d947e3f783da1`](https://github.com/ai-dynamo/dynamo/blob/45c1e13bb79853b7c247cafb923d947e3f783da1/recipes/gpt-oss-120b/README.md#performance-results)，原文标注测量日期为 **2026-07-09**。测试方法见同版本的 [perf/README.md](https://github.com/ai-dynamo/dynamo/blob/45c1e13bb79853b7c247cafb923d947e3f783da1/recipes/gpt-oss-120b/perf/README.md)。
+
+| 项目 | 官方 recipe 披露的配置 |
+| --- | --- |
+| 模型 | `openai/gpt-oss-120b` |
+| 框架 | Dynamo 1.3.0 / vLLM 0.23 |
+| 精度 | MXFP4 权重、FP8 KV cache |
+| GPU 预算 | 每种配置均为单节点 8 GPU；B200 和 H200 分别比较 |
+| B200 混部 | 8 个 TP1 实例；不启用 CPU KV offload |
+| B200 P/D | 2 个 TP1 Prefill + 6 个 TP1 Decode，全部同节点 |
+| H200 混部 | 8 个 TP1 实例；启用 CPU KV offload |
+| H200 P/D | 4 个 TP1 Prefill + 4 个 TP1 Decode，全部同节点；不启用 CPU KV offload |
+| 路由 | KV-aware routing |
+| Speculative decoding | EAGLE3-v3，draft length=3；所有 workers 使用合成接受配置，AL=2.72 |
+| 工作负载 | Mooncake 格式 agentic trace 的 15% 子集；输入中位数约 64K tokens，输出中位数约 400 tokens，目标 KV 命中率 90% |
+| 压测方式 | AIPerf trace replay；trace 描述 token 长度与缓存标识，不是真实语义 prompt 集 |
+| 交互性目标 | 每用户输出约 50 tok/s；不是下表每一行都满足该目标 |
+
+这里 **Decode 也是 TP1**。它进一步说明：llm-d 案例的 D TP4 是具体实验的选择，不是 P/D 分离的必要条件。
+
+### 6.2 官方公布的单节点结果
+
+`tok/s/GPU = 系统输出 token 吞吐量 / 8`；TTFT 是平均值，不是 P95/P99。
+
+| 单节点硬件 | 部署方式 | 并发 | 吞吐量 tok/s/GPU | 每用户 tok/s | 平均 TTFT |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8×B200 | aggregated：8×TP1 | 512 | **2,896** | 58 | **4.4 s** |
+| 8×B200 | P/D：2P + 6D，均 TP1 | 256 | 2,069 | **99** | 5.6 s |
+| 8×H200 | aggregated：8×TP1 + CPU KV offload | 256 | **1,256** | **47.5** | **1.4 s** |
+| 8×H200 | P/D：4P + 4D，均 TP1 | 256 | 1,046 | 43 | 4.4 s |
+
+**在这些公布的测试点上，aggregated 的每 GPU 吞吐更高、平均 TTFT 更低；单节点 P/D 并未在这两项指标上胜过混部。** B200 的 P/D 行每用户输出速度更高，但并发也更低，不能只取这一列宣称整体性能更好。
+
+原文指出 B200 P/D 在 c256 附近进入平台，继续提高并发受到 TTFT 限制；H200 4P4D 是该测试选出的可用配置。这里没有提供完整并发曲线，不能推断所有并发点的胜负，也不能推广为“单节点 P/D 一定更慢”。
+
+### 6.3 解读结果时必须保留的限制
+
+1. **合成接受率与无效输出**：EAGLE3 synthetic acceptance 是吞吐代理，不衡量真实推理输出质量；实际任务接受率改变后，性能也可能改变。不能把表中的 token 吞吐等同于有效回答吞吐。
+2. **B200 并发不同**：aggregated 为 c512，P/D 为 c256；这是官方公布的不同运行点，不是同并发控制变量实验。
+3. **H200 offload 设置不同**：aggregated 启用 CPU KV offload，P/D 因 NIXL connector 兼容性限制未启用。差异不能全部归因于 P/D 分离本身。
+4. **存在被拒绝的请求**：trace 约 7% 的请求超过配置的 131,072-token 上下文上限，会被服务端拒绝。官方说明被拒绝的请求集合在各次测试中相同，但该测试不能当作零错误率运行结果。
+5. **特定模型与缓存负载**：结果针对该量化 MoE 模型、长输入、短输出及高 KV 命中负载，不能直接外推到其他模型、上下文分布或缓存命中率。
+6. **没有完整 SLO 对照**：表中只有平均 TTFT 和所列吞吐指标，不能据此比较满足统一 TTFT/TPOT P95/P99 SLO 的 goodput；两条 H200 结果的每用户速度都低于严格的 50 tok/s 门槛。
+7. **与前述 llm-d 实验不是同一测试**：llm-d 是 16×H200 上的 P/D 内部拓扑优化；本节是 Dynamo 8 GPU 的混部与 P/D 代理性能对照，不能把两个实验串成同一组收益结论。
+
+### 6.4 对 KAITO 单节点验证的建议
+
+不必先准备两个 GPU 节点；只要模型能在所分配的 GPU 上运行、KV connector 支持目标配置，就可以先在单节点验证 P/D 功能和性能。建议：
+
+- **固定资源预算**：同一台 8 GPU 节点上比较混部与不同 P:D 配比；模型支持 TP1 时，可以从 2P6D、4P4D 等组合开始，而不是默认 D 必须 TP4。
+- **控制变量**：固定 checkpoint、精度、推理引擎、缓存策略和 speculative decoding；确实无法统一的设置需单独注明并做消融对照。
+- **使用有效推理输出**：不要把上述 synthetic acceptance 模式当成生产基线；记录完成、拒绝、超时请求数量及有效输出 token 数。
+- **扫描负载而不是只测一个点**：覆盖并发或到达率、输入/输出长度、缓存命中率等；每轮清理残留缓存或采用一致的预热策略。
+- **按统一 SLO 评估**：同时记录 TTFT/TPOT 的 P50/P95/P99、端到端延迟、排队、KV 传输、错误率及吞吐，重点比较满足相同 SLO 的有效吞吐量（goodput）。
+- **验证实际拓扑**：确认 P/D Pod 同节点且 GPU 分配符合预期，并通过日志或指标核实 KV 使用预期传输路径。
+
+**结论：单节点 P/D 测试有公开先例，但“可以做”不等于“一定更快”。上述 Dynamo 数据可以作为实验设计和限制说明的参考，不能替代 KAITO 自身的端到端实测。**
+
+## 7. 参考资料
 
 1. [原始测试博客：Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)。测试配置、负载、传输和拓扑优化结果来自此文。
 2. [llm-d P/D guide（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/pd-disaggregation/README.md)。包含默认 1P TP1 + 1D TP4、部署流程与 connector 说明。
 3. [GPU/vLLM DisaggregatedSet 配置（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/pd-disaggregation/modelserver/gpu/vllm/base/disaggregatedset.yaml)。本文 YAML 关键字段的来源。
 4. [P/D 架构说明（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/docs/architecture/disaggregation/pd-disaggregation.md)。请求流程、路由和 KV 传输机制。
 5. [本仓库：开源 P/D 与自动扩缩容对比](./oss-autoscaling-comparison.md)。本文所补充的 benchmark 汇总。
+6. [Dynamo gpt-oss-120b recipe 与单节点结果（固定提交）](https://github.com/ai-dynamo/dynamo/blob/45c1e13bb79853b7c247cafb923d947e3f783da1/recipes/gpt-oss-120b/README.md#performance-results)。8×B200 / 8×H200 的 aggregated 与 P/D 配置及合成接受率吞吐代理结果。
+7. [Dynamo 单节点测试方法与限制（固定提交）](https://github.com/ai-dynamo/dynamo/blob/45c1e13bb79853b7c247cafb923d947e3f783da1/recipes/gpt-oss-120b/perf/README.md)。Trace、CPU KV offload、超长请求拒绝、并发扫描及结果采集说明。
