@@ -1,8 +1,10 @@
-# Dynamo Planner 扩缩容场景分析
+# Dynamo 与 llm-d 扩缩容机制及 Metrics 分析
 
-本文从源码分析 NVIDIA Dynamo Planner 的扩容、缩容、保持不变，以及 Kubernetes 执行路径，重点讨论 Prefill/Decode 分离部署（disagg），同时说明聚合部署（agg）和非 SLA 模式的区别。
+本文从源码与部署 manifests 分析 NVIDIA Dynamo Planner 和 llm-d 的扩容、缩容、保持不变、具体 metrics 与采集链路，以及 Kubernetes 执行路径。重点讨论 Prefill/Decode 分离部署（disagg），同时说明聚合部署（agg）与不同控制方案。
 
-> **版本范围**：本文依据 Dynamo 源码快照 [`c3420db28514c60335e7bb1dc514f084bf2c51c3`](https://github.com/ai-dynamo/dynamo/tree/c3420db28514c60335e7bb1dc514f084bf2c51c3)，不是对所有 release 的统一描述。实际部署应核对对应版本的代码和配置。文中数字示例用于解释决策条件，不是实测性能数据或容量承诺。
+**阅读导航**：第 1～10 节保留 Dynamo 分析；第 11 节分析 llm-d（KEDA/EPP、PD token-aware、uncached-concurrency、SLO-aware）；第 12 节对比两者；第 13 节列出固定版本源码。
+
+> **Dynamo 版本范围**：第 1～10 节依据 Dynamo 源码快照 [`c3420db28514c60335e7bb1dc514f084bf2c51c3`](https://github.com/ai-dynamo/dynamo/tree/c3420db28514c60335e7bb1dc514f084bf2c51c3)，不是对所有 release 的统一描述。实际部署应核对对应版本的代码和配置。文中数字示例用于解释决策条件，不是实测性能数据或容量承诺。
 
 ## 1. 核心结论
 
@@ -576,9 +578,419 @@ accept_length
 
 **总结：Dynamo Planner 会利用 vLLM 的实时运行状态，但核心负载信号主要通过“scheduler instrumentation → FPM event stream”进入 Planner；业务流量主要来自 Frontend/Router 的 Prometheus 指标，部分辅助信号才直接来自 vLLM 原生 metrics。**
 
-## 11. 源码依据
+## 11. llm-d autoscaling：机制、指标与执行路径
 
-所有引用固定到同一源码快照，避免 `main` 后续变化导致语义漂移。
+### 11.1 版本范围：当前主线与旧 WVA 必须分开
+
+llm-d 并非只有一个统一的 Planner 算法。本文核查的主线主要通过 **KEDA + Prometheus + KEDA 管理的 HPA** 执行扩缩容，具体指标和公式由选用的方案决定。
+
+| 仓库 | 固定源码版本 | 用途 |
+| --- | --- | --- |
+| `llm-d/llm-d` | `2a8f75d38623e370922a0008e56b067d906c291a` | 官方架构及部署 manifests |
+| `llm-d/llm-d-router` | `bc4c0c234cf07d6fa95d22f0608396ccb8238e4d` | EPP 指标采集、生成与饱和度实现 |
+| `llm-d/llm-d-autoscaling` | `294dc305242334a1d1fae158943facddc9d676f9` | 当前 autoscaling 路线及历史说明 |
+
+这些是分别核查的仓库快照，不是经过本文部署验证的一套 release 兼容性组合。涉及 Router 的新行为，需要核对实际镜像版本。
+
+该 autoscaling README 已明确：**Workload Variant Autoscaler（WVA）已弃用，当前路线使用 KEDA**。旧实现保留在 `release-0.9` 分支；旧文章里的 `VariantAutoscaling`、`wva_desired_replicas` 不应该直接用来解释这里的当前主线方案。[L1]
+
+后文中的阈值和副本策略来自具体示例 manifests，**不是所有 llm-d 部署的通用默认配置**。
+
+### 11.2 Metrics 从哪里来？
+
+**llm-d 会使用 vLLM 原生 metrics。** 有的先由 EPP 读取并生成聚合信号，有的直接由 Prometheus 采集，再供 KEDA 查询。
+
+```text
+vLLM inference Pod
+  │
+  └─ /metrics
+       ├─ EPP metrics-data-source 直接 HTTP 读取
+       │    → 解析 waiting、running、KV usage 等
+       │    → 计算 pool saturation 等信号
+       │
+       └─ Prometheus 直接采集 → vllm:* 指标
+
+EPP / Router
+  ├─ 请求生命周期：queue、running、inflight
+  ├─ token / prefix-cache 统计
+  ├─ 实测或预测 TTFT / TPOT
+  └─ 导出 llm_d_epp_* 指标
+          ↓
+      Prometheus
+          ↓
+      KEDA Prometheus scaler
+          ↓
+      KEDA 管理的 HPA
+          ↓
+      Deployment / PD role scaler 的 scale 接口
+```
+
+EPP（Endpoint Picker）负责推理请求调度，不是 Dynamo Planner 那样的单一扩缩容决策服务。
+
+Router 的 `metrics-data-source` 会直接 HTTP GET model server 的 Prometheus-compatible endpoint，默认路径 `/metrics`；这条 EPP 采集链路不必先经过 Prometheus 服务。[L2]
+
+vLLM 映射涉及：[L3]
+
+| vLLM 原生指标 | EPP 用途 |
+| --- | --- |
+| `vllm:num_requests_waiting` | 引擎等待队列 |
+| `vllm:num_requests_running` | 正在运行的请求数 |
+| `vllm:kv_cache_usage_perc` | KV cache 使用率，值为 0～1，不是 GPU compute utilization |
+| `vllm:cache_config_info` | KV block size、block count 等容量信息 |
+| `vllm:num_requests_kv_fetch_by_stage{stage="in_progress"}` | 识别等待 KV transfer 的 deferred requests，避免全部算作计算拥塞 |
+
+最后一项依赖相应 vLLM 版本、角色和映射支持，不是所有部署都提供。Pod 内多个 rank、TP/PP 重复 series 以及 rank 过滤也需要按映射配置处理，不能无条件把全部 engine series 相加。
+
+**与 Dynamo FPM 的区别**：这里不要求通过 Dynamo 式 scheduler instrumentation/FPM event stream，才能获得上述核心引擎负载信号。
+
+### 11.3 普通 EPP-based 扩缩容：指标与 HPA 公式
+
+官方提供多种信号方案，并不是把所有指标默认同时开启。[L4]
+
+| 方案 | KEDA 查询的具体指标 | 含义 |
+| --- | --- | --- |
+| Inflight | `llm_d_epp_flow_control_inflight_requests` | Flow control 跟踪的未完成请求 |
+| Queue | `llm_d_epp_flow_control_queue_size` | 等待 EPP 调度的请求 |
+| Queue 辅助信号 | `llm_d_epp_request_running` | 活跃请求，避免队列清空后过早缩容 |
+| Saturation | `llm_d_epp_flow_control_pool_saturation` | EPP 根据引擎状态计算的池饱和度 |
+| Saturation 辅助信号 | `llm_d_epp_request_running` | 活跃请求数 |
+
+`optimized-baseline` 的示例配置为：
+
+| 配置方案 | 指标类型与目标 |
+| --- | --- |
+| Inflight | inflight：`AverageValue`，目标 16 requests/replica |
+| Queue | queue：`AverageValue`，目标 10；running：`AverageValue`，目标 16 |
+| Saturation | saturation：`Value`，目标 0.7；running：`AverageValue`，目标 16 |
+
+忽略 HPA tolerance、稳定窗口、就绪状态处理和副本上下限时：
+
+```text
+AverageValue:
+  desired ≈ ceil(指标总量 / 每副本目标值)
+
+Value:
+  desired ≈ ceil(当前副本数 × 指标值 / 目标值)
+```
+
+例如：
+
+```text
+总 inflight = 80，每副本目标 = 16
+→ 目标约为 5 副本
+
+当前 4 副本，pool saturation = 1.05，目标 = 0.7
+→ 目标约为 ceil(4 × 1.05 / 0.7) = 6
+```
+
+多个普通 HPA 指标通常取各自给出的最大副本建议，因此 queue 增长可以驱动扩容，queue 清空但 running 仍高时可以阻止过早缩容。指标不可用还会影响 HPA 是否允许缩容，不能把缺失信号当作零。
+
+这不是 Dynamo SLA 回路的“所有有效 TTFT/ITL 预测都超过 SLA 才扩”规则。
+
+### 11.4 Pool saturation 不是 GPU utilization
+
+当前 Router 的 `utilization-detector` 概念上计算：[L5]
+
+```text
+endpoint saturation = max(
+  有效等待队列 / queue threshold,
+  KV 使用率 / KV threshold,
+  projected KV 使用率
+)
+
+pool saturation = 各 endpoint saturation 的平均值
+```
+
+其中包括以下可用性和负载修正：
+
+- **Scrape lag 修正**：配置 inflight producer 时，将 EPP 已派发、但最近一次引擎 scrape 尚未体现的请求补入队列压力。补偿量为 `max(0, tracked inflight − scraped waiting − scraped running)`。
+- **KV transfer 修正**：映射支持时，从等待队列项中扣除正在传输 KV 的 deferred requests。
+- **Projected KV growth**：有对应 producer 数据和容量信息时，考虑运行中请求继续生成 token 的 KV 增长。
+- **过期指标策略**：默认 `saturated` 策略将缺失/过期 endpoint 按 1 计；可配置 `ignore` 排除这些 endpoint。两种策略在全池指标失效时的行为不同。
+
+所以 `pool_saturation` 不是 GPU utilization，也不是简单的 `avg(vllm:kv_cache_usage_perc)`。它同时服务于 flow control；扩缩容通过 Prometheus/KEDA 使用该信号，但 flow-control 的请求准入决策与 HPA 的副本决策是两层机制。
+
+### 11.5 PD token-aware：Prefill 与 Decode 用不同 metrics
+
+当前 `keda-epp-token-aware` PD manifests 的两侧各有一个 `ScaledObject`，目标是相应的 `DisaggregatedSetRoleScaler`。[L6][L7]
+
+#### Prefill：EPP token backlog 转换为排队时间
+
+实际查询核心为：
+
+```promql
+(
+  sum(llm_d_epp_inflight_tokens{
+    namespace="llm-d-pd-disaggregation",
+    producer_name="inflight-load-producer",
+    endpoint_name=~".*prefill.*"
+  }) / 33821
+) or vector(0)
+```
+
+配置为：
+
+```yaml
+metricType: AverageValue
+threshold: "1.5"
+```
+
+概念公式：
+
+```text
+总 Prefill backlog 秒数
+  = inflight tokens 总量 / 单副本 Prefill 吞吐能力
+
+目标 P 副本数
+  ≈ ceil(总 backlog 秒数 / 每副本容许 backlog 秒数)
+```
+
+- `33821` 是需要按实际模型和硬件校准的吞吐参数，单位 tokens/s。
+- `1.5` 是容许的 backlog 时间预算，单位秒；不是直接测量的 TTFT。
+- `llm_d_epp_inflight_tokens` 由 `inflight-load-producer` 跟踪。定义是未完成的未缓存 prompt tokens，按 producer 配置还可能包含估计的 output tokens，不能一概当成引擎本轮实际 batch tokens。[L8]
+
+manifest 还明确提示：旧版 EPP 存在 endpoint 移除后 gauge 未被清除的风险。使用旧镜像时，需要核对其修复情况或使用 liveness intersection，避免被已删除 Pod 的冻结 series 阻止缩容。
+
+#### Decode：直接使用 vLLM KV cache 使用率
+
+实际查询：
+
+```promql
+sum(vllm:kv_cache_usage_perc{
+  namespace="llm-d-pd-disaggregation",
+  pod=~".*decode.*"
+}) or vector(0)
+```
+
+配置：
+
+```yaml
+metricType: AverageValue
+threshold: "0.8"
+```
+
+因此：
+
+```text
+目标 D 副本数
+  ≈ ceil(所有 Decode Pod KV 使用率之和 / 0.8)
+```
+
+| 当前状态 | 原始副本建议 |
+| --- | --- |
+| 4 个 Decode，每个 KV 0.9 | `ceil(3.6 / 0.8) = 5`，扩容 |
+| 4 个 Decode，每个 KV 0.4 | `ceil(1.6 / 0.8) = 2`，提出缩容建议 |
+
+这里必须保留与 `AverageValue` 匹配的总量语义，不能随意将 `sum` 换成 `avg` 或 `max`：`ceil(avg(KV)/0.8)` 不随池规模增长，会错误地限制副本目标。实际 vLLM 若按 engine/rank 暴露多条 series，还需检查部署的聚合口径，不要把模板查询不加验证地套用到不同 DP 拓扑。
+
+Decode 查询需要明确筛选 Decode Pod，不能把 Prefill KV 也加进来。
+
+#### 此方案的扩缩容保护
+
+两个 PD ScaledObject 均配置：
+
+| 配置 | 示例值 |
+| --- | --- |
+| 最小副本数 | 1 |
+| 最大副本数 | 10 |
+| 扩容速率 | 每 180 秒最多增加 1 个 |
+| 缩容稳定窗口 | 300 秒 |
+| 缩容速率 | 每 300 秒最多减少 1 个 |
+
+这些是该方案的具体配置，不是 llm-d 全局默认值。上表中的 4 → 2 原始建议不会绕过这些保护直接生效。
+
+**该 KV 比例算法不等于 Dynamo 的完整缩容后 TTFT/ITL/KV 合并负载检查，也不证明请求或 KV 能够无损迁移。**
+
+### 11.6 Uncached-concurrency：直接结合更多 vLLM 指标
+
+官方还提供另一套 PD 方案 `keda-epp-uncached-concurrency`。它不能与上一节混为同一个算法。[L9][L10]
+
+#### Prefill：估计真正需要计算的 prompt tokens/s
+
+| 指标 | 用途 |
+| --- | --- |
+| `llm_d_epp_prefix_prompt_tokens_sum` | Router 派向 Prefill 的 prompt tokens |
+| `vllm:prompt_tokens_by_source_total{source="local_compute"}` | vLLM 实际本地计算的 prompt tokens |
+| `vllm:prompt_tokens_total` | Prefill 完成的总 prompt tokens |
+
+设 `offered` 为 Router prompt tokens/s，`comp` 为实际计算 tokens/s，`done` 为完成总 prompt tokens/s：
+
+```text
+computed_demand = max(done > 0 ? offered × comp / done : offered, comp)
+目标 P 副本数 ≈ ceil(computed_demand / 单副本目标计算能力)
+```
+
+示例 manifest 使用 `37540` 作为分母，来自参考工作负载的校准，不是通用常量。它还刻意采用非常保守的 Prefill 策略：900 秒扩容稳定窗口、每 300 秒最多增加 1 个；3600 秒缩容稳定窗口、每 600 秒最多减少 1 个。
+
+#### Decode：并发、输出需求、KV 与 ITL 共同约束
+
+使用以下指标：
+
+```text
+vllm:num_requests_running
+vllm:num_requests_waiting
+vllm:generation_tokens_total
+vllm:request_success_total
+vllm:kv_cache_usage_perc
+vllm:inter_token_latency_seconds_bucket
+
+llm_d_epp_request_total
+llm_d_epp_request_error_total{error_code="ServiceUnavailable"}
+```
+
+概念公式：
+
+```text
+目标 D 副本数 ≈ ceil(max(
+  总并发 / 每副本并发目标,
+  预计输出 tokens/s / 每副本输出容量,
+  已观测 Pod 数 × 平均 KV 使用率 / KV 目标,
+  已观测 Pod 数 × ITL p90 / ITL SLO
+))
+```
+
+- 总并发来自 `running + waiting`。
+- 平均输出长度由 generation tokens rate / successful requests rate 估计；首个请求完成前使用配置的 fallback 长度。
+- Offered 请求率同时考虑接纳的请求和因没有 endpoint 而失败的请求，防止只看完成吞吐低估需求。
+- ITL 直接由 **vLLM histogram** 计算 p90。
+- `pods` 是根据指标 series 观测到的 Pod 数，不应当成 Kubernetes Ready 副本数。
+
+示例中的并发 510、吞吐参数 8.4、输出长度 2133、KV 目标 0.8、ITL 目标 0.05 秒等来自特定参考配置或 SLO。manifest 明确要求按实际模型/GPU 重校准。
+
+该方案还设置了查询失败 fallback（`failureThreshold: 3`、`currentReplicasIfHigher`），对关键缺失 series 使用 `ignoreNullValues: false`。这与将所有缺失值直接映射为零的方案有明显区别。
+
+### 11.7 SLO-aware：EPP 预测/实测延迟加 HPA 控制
+
+这一方案不是直接使用上一节的 vLLM ITL histogram，而是使用 EPP 请求延迟指标。[L11][L12]
+
+优先使用预测值：
+
+```text
+llm_d_epp_request_predicted_ttft_seconds_bucket
+llm_d_epp_request_predicted_tpot_seconds_bucket
+```
+
+无有效预测时回退到实测值：
+
+```text
+llm_d_epp_request_ttft_seconds_bucket
+llm_d_epp_request_streaming_tpot_seconds_bucket
+```
+
+注意实测 TPOT 的名字带 `streaming`。
+
+Prometheus recording rules 计算 p90，并构建：
+
+```text
+S_raw = max(TTFT_p90 / TTFT_SLO, TPOT_p90 / TPOT_SLO)
+S_clamped = min(S_raw, 2)
+S_smoothed = avg_over_time(S_clamped[45s])
+```
+
+示例 TTFT SLO 为 3 秒，TPOT SLO 为 0.1 秒，规则每 15 秒评估。顺序是先逐样本 clamp，再平滑，不能反过来理解。
+
+#### 实际副本指标与 warmup credit
+
+实际 `ScaledObject` 查询的是：
+
+```text
+kube_deployment_status_replicas
+kube_deployment_status_replicas_ready
+```
+
+**这里按 manifest 校正为 `status_replicas`，不是 `spec_replicas`。** 前者用于公式的 `replicas` 输入；`readyReplicas` 来自后者。不要把这个实现泛化为已经为所有 desired-but-not-created 的容量抵扣信用。
+
+令 N 为观测到的 replicas，R 为 ready replicas，S 为平滑 saturation：
+
+```text
+credit = (0 < R < N) ? R / N : 1
+
+S > 0.55:
+  candidate = N + ceil(N × (S × credit / 0.55 − 1))
+
+S < 0.40:
+  candidate = N − floor(N × (1 − S / 0.40))
+
+其他:
+  candidate = N
+```
+
+`scalingModifiers` 使用 `AverageValue`、target 1 将公式结果作为副本建议，后续由 HPA min/max、tolerance 和 behavior 约束。这是带启动容量修正的公式，不应把 `S > 0.55` 理解为任何情况下都必然继续增加副本。
+
+示例行为限制包括：扩容 30 秒稳定窗口、每 60 秒最多取 +100% 与 +4 Pods 中较大的上限；缩容 180 秒稳定窗口、每 120 秒最多减少 1 个。
+
+该方案有 SLO 比例、deadband、warmup credit 和稳定窗口，但**不等于 Dynamo 的逐组负载合并预测，也没有统一采用 Prefill 的 `T_own` 扣除公式**。
+
+### 11.8 扩容、缩容与保持不变的场景
+
+| 场景 | 对应方案的可能行为 |
+| --- | --- |
+| EPP inflight 增长 | 按总 inflight / 每副本目标扩容 |
+| EPP queue 增长 | Queue trigger 推高副本目标 |
+| Queue 清空，但长请求还在运行 | running trigger 可以阻止过早缩容 |
+| 引擎队列或 KV 压力增加 | pool saturation 增长，推动 HPA |
+| Prefill token backlog 增长 | token-aware 方案增加 P |
+| Decode KV 使用率总量增长 | token-aware 方案增加 D |
+| Decode ITL p90 超 SLO | uncached-concurrency 的 ITL guard 可推高 D |
+| EPP TTFT/TPOT p90 超目标 | SLO-aware 方案可能扩容，还需考虑 warmup credit |
+| 负载下降 | 提出较低目标，再受稳定窗口、速率和下限约束 |
+| 新 Pod 尚未 Ready | 依方案使用慢扩容策略、稳定窗口或 warmup credit |
+| 指标缺失 | 取决于查询、HPA 错误处理和 fallback，不等同于零负载 |
+| 达到最大副本数 | 不再增加目标，不能保证 SLO 仍满足 |
+| PD 角色完全空闲 | 上述 PD 示例保留至少 1 个副本，不提供任意缩零的承诺 |
+
+### 11.9 执行路径及运维边界
+
+```text
+Prometheus 指标 / recording rule
+  → KEDA ScaledObject 的 trigger / scalingModifiers
+  → KEDA 暴露 external metrics 并管理 HPA
+  → HPA 更新目标资源的 scale 接口
+  → Deployment 或 DisaggregatedSetRoleScaler 等控制器 reconcile
+  → 实际 Pod 变化、模型加载、Ready
+```
+
+运维时需要特别检查：
+
+1. **只能明确选定一套控制方案。** 不要为同一目标同时运行多个相互竞争的 HPA，也不要额外手工创建一个 HPA 与 KEDA 管理的 HPA 争用。
+2. **`cooldownPeriod` 不是普通缩容稳定窗口。** KEDA 的该参数主要用于 scale-to-zero；副本大于零时主要由 HPA behavior 控制。
+3. **采集周期不等于扩容周期。** HPA sync、Prometheus scrape、recording rules、稳定窗口和速率限制共同决定响应。`minReplicaCount >= 1` 且无相应 activation/caching 配置时，不要把 KEDA `pollingInterval` 当成唯一控制周期。
+4. **空 series 与查询失败不同。** `or vector(0)` 可将空结果变为零，却不能代表后端查询故障；必须确认失联时会保持、fallback，还是误判为空闲。
+5. **限制查询作用域。** namespace、job、模型和 P/D role 必须与部署匹配。Pod 标签未必自动成为 Prometheus series 标签，不能假定 `role="decode"` 总可用。多个 PodMonitor 重复采集会使 `sum()` 翻倍。
+6. **SLO recording rules 示例有范围限制。** 当前规则未在每个表达式中隔离模型/租户，不能无修改地用于共享 Prometheus 下的多个模型。
+7. **Pod 缩容不证明无损 drain。** 活跃 decode 请求、KV 状态、路由 endpoint 移除与终止宽限期仍需单独验证。
+8. **副本预算不是联合 GPU 预算。** P/D 的独立 min/max 不等于 Dynamo 的联合 GPU 成本预算算法，TP/PP 配置改变后每副本 GPU 成本也会改变。
+9. **服务扩容不等于节点扩容。** GPU 节点池供给、配额、调度和模型冷启动是另一层；HPA 已写入目标不能证明容量已可用。
+
+## 12. Dynamo 与 llm-d 对比及选型解读
+
+| 维度 | Dynamo：本文版本 | llm-d：本文核查的方案 |
+| --- | --- | --- |
+| 决策结构 | Planner 内部负载/吞吐回路 | 多种 PromQL/公式方案 + KEDA/HPA |
+| 核心运行数据 | 引擎 instrumentation 发布 FPM | EPP 请求状态 + 引擎原生 metrics |
+| vLLM 原生 metrics | 部分辅助使用，如 speculative accept length | 多种方案直接作为核心输入 |
+| Prefill 典型信号 | FPM 性能模型预测 TTFT | Queue、inflight、token backlog、未缓存 token 需求 |
+| Decode 典型信号 | FPM 预测 ITL、KV 合并检查 | KV 使用率、并发、输出吞吐、ITL p90 |
+| SLO 方案 | Planner 内部预测与缩容检查 | EPP p90 延迟、recording rules、KEDA 公式 |
+| 缩容安全性 | 显式模拟合并后的延迟/KV | 取决于方案，不能统一认为具备同等检查 |
+| 启动状态保护 | Planner 区分 ready/pending 等状态 | 方案特定的速率限制、HPA 行为或 warmup credit |
+| P/D 联合 GPU 预算 | Planner 有显式预算处理 | 本文角色 HPA manifests 没有提供同等联合预算算法 |
+| 执行路径 | DGD 或 Scaling Adapter | KEDA 管理的 HPA → workload scale 接口 |
+
+**针对“是否取 vLLM metrics 作为扩缩容依据”的直接回答：**
+
+- **Dynamo**：主要负载信号来自 vLLM instrumentation → FPM event stream；Frontend/Router Prometheus 指标用于流量路径，部分 vLLM 原生 metrics 用作辅助信号。
+- **llm-d token-aware PD**：Prefill 使用 `llm_d_epp_inflight_tokens`，Decode 直接使用 `vllm:kv_cache_usage_perc`。
+- **llm-d uncached-concurrency PD**：进一步直接使用 vLLM 并发、计算 token、输出 token、成功请求数和 ITL p90。
+- **llm-d SLO-aware**：核心信号改为 EPP 预测/实测 TTFT 和 TPOT p90，而不是统一使用某个 vLLM queue 指标。
+
+这不是“哪种方案天然更优”的性能结论。应按模型、硬件、请求长度、缓存命中、冷启动成本、SLO 和监控可靠性选择并校准方案，再验证实际端到端行为。
+
+## 13. 源码依据
+
+各项目的引用固定到各自核查的源码快照，避免 `main` 后续变化导致语义漂移；跨项目快照不代表经过验证的统一 release 组合。
+
+### 13.1 Dynamo
 
 [1]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/config/defaults.py#L24-L119
 [2]: https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/components/src/dynamo/planner/core/load_scaling.py
@@ -605,3 +1017,31 @@ accept_length
 - [9 — PrometheusTrafficProvider：流量指标采集][9]
 - [10 — Prometheus 查询：Frontend/Router 指标和 vLLM accept length][10]
 - [11 — vLLM FPM 启用条件及 scheduler 注入][11]
+
+### 13.2 llm-d
+
+[L1]: https://github.com/llm-d/llm-d-autoscaling/blob/294dc305242334a1d1fae158943facddc9d676f9/README.md
+[L2]: https://github.com/llm-d/llm-d-router/blob/bc4c0c234cf07d6fa95d22f0608396ccb8238e4d/pkg/epp/framework/plugins/datalayer/source/metrics/README.md
+[L3]: https://github.com/llm-d/llm-d-router/blob/bc4c0c234cf07d6fa95d22f0608396ccb8238e4d/pkg/epp/framework/plugins/datalayer/extractor/metrics/README.md
+[L4]: https://github.com/llm-d/llm-d/tree/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/keda-epp/optimized-baseline/overlays/k8s
+[L5]: https://github.com/llm-d/llm-d-router/blob/bc4c0c234cf07d6fa95d22f0608396ccb8238e4d/pkg/epp/framework/plugins/flowcontrol/saturationdetector/utilization/detector.go
+[L6]: https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/keda-epp-token-aware/pd-disaggregation/base/prefill-scaledobject.yaml
+[L7]: https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/keda-epp-token-aware/pd-disaggregation/base/decode-scaledobject.yaml
+[L8]: https://github.com/llm-d/llm-d-router/blob/bc4c0c234cf07d6fa95d22f0608396ccb8238e4d/pkg/epp/framework/plugins/requesthandling/dataproducer/inflightload/metrics.go
+[L9]: https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/keda-epp-uncached-concurrency/pd-disaggregation/base/prefill-scaledobject.yaml
+[L10]: https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/keda-epp-uncached-concurrency/pd-disaggregation/base/decode-scaledobject.yaml
+[L11]: https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/slo-aware/prometheus-rule.yaml
+[L12]: https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/workload-autoscaling/slo-aware/scaledobject.yaml
+
+- [L1 — 当前路线：WVA 弃用及 KEDA][L1]
+- [L2 — Router metrics-data-source][L2]
+- [L3 — vLLM 原生指标映射][L3]
+- [L4 — 普通 EPP-based manifests][L4]
+- [L5 — Pool saturation 实现][L5]
+- [L6 — PD token-aware Prefill][L6]
+- [L7 — PD token-aware Decode][L7]
+- [L8 — Inflight tokens 指标定义][L8]
+- [L9 — Uncached-concurrency Prefill][L9]
+- [L10 — Uncached-concurrency Decode][L10]
+- [L11 — SLO-aware recording rules][L11]
+- [L12 — SLO-aware HPA 公式及实际副本指标][L12]
