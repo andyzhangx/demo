@@ -12,7 +12,7 @@
 - **第 12 节：跨节点网络选型与收益门槛**。计算 KV 容量、交接延迟及请求率带宽需求，说明 RDMA 硬件、Azure 示例和同资源对照方法。
 - **第 13 节：固定两个 GPU Node 的收益与限制**。对比两个完整副本和固定 1P+1D，分析流式稳定性、goodput、阶段配比、可用性及验收标准。
 - **第 14 节：异构 GPU 的阶段分离**。分析 H100 Prefill + A100 Decode 的 Splitwise 案例、仿真证据边界，以及异构混部公平对照和兼容性要求。
-- **第 15 节：Azure GPU SKU 组合**。列出 ND/NC 的 H100、A100、H200 候选搭配，区分硬件规格、网络路径与 AKS 部署支持。
+- **第 15 节：Azure GPU SKU 组合与 IB 部署边界**。列出 ND/NC 的 H100、A100、H200 候选搭配，明确相同 H100 SKU 的两个 VMSS 池仍不能通过标准配置跨池 IB 互通，并给出单池双逻辑角色、managed DRANET 与验收建议。
 
 各组测试来自不同项目和实验条件，不能跨表直接比较性能，也不能把其他项目的数据当作 llm-d 或 KAITO 的实测结果。
 
@@ -1369,7 +1369,7 @@ AKS
 └── D 节点池：A100 或 H200 SKU
 ```
 
-节点标签、亲和性、taint/toleration 解决的是 Pod 分配问题，不会自动建立高速互连。Azure ND 规格页描述同一 VMSS 内的 IB 自动配置；**不能据此推断不同 SKU、不同 VMSS 的 AKS 节点池之间也具有该路径**，也不能未经验证反向断言所有此类组合都不支持。
+节点标签、亲和性、taint/toleration 解决的是 Pod 分配问题，不会自动建立高速互连。Azure 官方 InfiniBand 配置文档明确将 VMSS 作为隔离边界：**标准 VMSS 型 AKS 的两个独立节点池，即使使用相同 H100 SKU，也不能通过普通配置开关获得跨 VMSS 的 IB 互通**。特殊支持方案需另行确认；推荐的单池双逻辑角色部署、软件栈与验收边界见第 15.7–15.11 节。
 
 选型应先通过以下检查：
 
@@ -1395,6 +1395,112 @@ AKS
 所有性能比较都应固定实际硬件集合，并将合理调优、容量感知路由的异构混部作为对照。对于固定两节点，尤其需要确认 1P:1D 是否匹配请求分布；不能直接套用多节点配比优化的论文收益。
 
 **Azure 选型的第一道门槛不是 GPU 名称怎么搭配，而是这两个具体 SKU 在目标部署中能否获得满足 KV 交接要求的数据路径。确认这一点后，再以同硬件、同 SLO 下的 goodput 和成本判断是否采用异构 P/D。**
+
+### 15.7 两个池都使用同一个 H100 SKU，能否跨池走 InfiniBand？
+
+**按当前公开支持的标准 VMSS 型 AKS 部署方式，不能通过创建两个相同 SKU 的节点池或打开普通网络配置开关，使它们跨 VMSS 通过 InfiniBand 互通。相同 SKU 不等于同一个 IB 隔离域。** 本节讨论常规 AKS/VMSS 配置，不将结论扩大到未经确认的特殊部署方案。
+
+Azure 的 [InfiniBand 配置文档：Cluster configuration options](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/high-performance-compute/setup-infiniband#cluster-configuration-options) 明确说明：
+
+> “VMSS serves as the isolation boundary … instances in different VMSSs remain isolated from each other.”
+
+文档同时要求 VMSS 内满足相应的 placement 条件。对于两个分别由独立 VMSS 承载的 AKS 节点池，拓扑为：
+
+```text
+同一个 AKS 集群 / VNet
+├── H100 Prefill node pool → VMSS A → IB 隔离域 A
+│   ├── H100 node
+│   └── H100 node
+└── H100 Decode node pool  → VMSS B → IB 隔离域 B
+    ├── H100 node
+    └── H100 node
+
+A ↔ B：可通过普通 VNet 通信，不因此获得跨 VMSS 的 IB 数据路径
+```
+
+| 配置或条件 | 能否据此保证两个独立 VMSS 的 IB 互通？ |
+|---|---|
+| 两个池都用 `Standard_ND96isr_H100_v5` | 不能，型号相同不改变隔离边界 |
+| 同一 VNet、subnet、可用区 | 不能，普通网络连通不等于 IB fabric 连通 |
+| 同一个 Proximity Placement Group | 不能，放置邻近不等于合并 IB 隔离域 |
+| 开启 Accelerated Networking | 不能，以太网加速不等于建立 InfiniBand 路径 |
+| 安装 RDMA device plugin、Network Operator 或 managed DRANET | 不能，驱动和设备暴露不改变底层 IB 隔离边界 |
+| Pod 使用 `hostNetwork: true` | 不能，使用宿主机网络不改变 VMSS 的 IB 边界 |
+
+H100→A100、H100→H200 的两个独立 VMSS 池同样不能仅凭两侧 SKU 支持 IB 就推断可互通。需要特殊跨池支持时，应先向 Azure GPU/HPC 团队确认可支持的 fabric、placement 和生命周期方案；**不要自行修改 AKS 管理的 VMSS 来尝试绕过该边界**。
+
+### 15.8 推荐方案：一个 H100 物理节点池，两个 P/D 逻辑角色
+
+如果跨节点 KV 传输必须使用 IB，优先考虑 **同一个 H100 node pool / 同一个 VMSS，在 Kubernetes 工作负载层区分 Prefill 和 Decode**：
+
+```text
+AKS
+└── H100 node pool / 一个 VMSS / 经验证的 IB 部署
+    ├── H100 nodes：Prefill workers
+    └── H100 nodes：Decode workers
+                    ↕ GPUDirect RDMA / InfiniBand
+```
+
+这里的“一个池”是推荐部署边界，**不是只要处于一个 node pool 就保证 IB 端到端可用**。仍需确认实际 VMSS placement/IB 域、区域与 SKU 支持、驱动、容器设备分配及实际传输。
+
+| 管理维度 | 推荐处理方式 |
+|---|---|
+| P/D 角色分离 | 使用节点标签和 required node affinity；需要专用节点时结合 taint/toleration |
+| P/D 工作负载扩缩容 | 两侧工作负载分别调整副本数，受各自可调度 GPU 容量约束 |
+| GPU 节点扩缩容 | 共享一个 AKS node pool 的容量与生命周期，不再是两个独立的 VMSS 缩放边界 |
+| 节点替换和扩容 | 自动维护新增节点的角色标签/taint；不能只手工标记一次现有节点 |
+| GPU 资源分配 | 同时检查每 Pod GPU requests、TP、模型与 KV 显存，不用节点标签替代设备分配 |
+| KAITO 等上层控制器 | 必须确认调度约束确实传给最终 Pod，且自动供给不会把节点创建到另一个 VMSS 或独立 VM；控制器对象属于同一逻辑组不是 IB 证明 |
+
+**区分三个概念：P/D Deployment 或 Workspace 的逻辑分离、AKS node pool 的节点生命周期边界、Azure IB 的物理网络边界。它们不必一一对应。** 本节不是 KAITO `InferenceSet`/`Workspace` 配置支持的声明，具体 CRD 字段和节点供给行为应按所用版本另行核对。
+
+### 15.9 managed DRANET 解决什么，不解决什么？
+
+按核对时的 [AKS managed DRANET 官方文档](https://learn.microsoft.com/en-us/azure/aks/managed-support-for-dranet)，AKS 可以在节点池级管理 RDMA 网络驱动，并通过 Kubernetes DRA 将网络设备分配给 Pod。文档列出的主要条件包括 Kubernetes 1.35+、Azure CLI 2.91.0+、Linux 和支持 RDMA 的 VM SKU；不支持 NAP 或 BYO CNI，不能让多个 Operator 同时管理相同 RDMA 设备。
+
+以下是**已有符合条件的 VMSS 型 AKS 集群**添加一个共享 H100 池的配置示意；运行前需核对 SKU/区域支持、配额、可分配容量及 placement。本文没有执行资源创建，也没有以此证明 IB 实测已通过。
+
+```bash
+az aks nodepool add \
+  --resource-group "<resource-group>" \
+  --cluster-name "<cluster-name>" \
+  --name h100pd \
+  --mode User \
+  --node-vm-size Standard_ND96isr_H100_v5 \
+  --node-count 2 \
+  --labels workload=pd \
+  --node-taints nvidia.com/gpu=present:NoSchedule \
+  --enable-managed-dranet
+```
+
+还需要配置 GPU 资源暴露、Pod 的 GPU requests 与 toleration、DRANET 的 `ResourceClaimTemplate`/设备申请、推理框架和 KV connector。**`--enable-managed-dranet` 不是跨 VMSS IB 组网开关，也不等于自动为每个推理 Pod 分配好了 RDMA NIC。**
+
+### 15.10 若保留两个池，只走普通网络，如何重新估算？
+
+以第 15.2 节的 ND H100→NDm A100 为例，官方规格列出的**普通 VM 网络聚合上限**分别为 H100 侧 80 Gbps、A100 侧 24 Gbps。这与 ND GPU 专用 IB 是不同网络路径；A100 侧 24 Gbps 约为 3 GB/s 理论字节速率，实际有效吞吐还受协议、并发与其他流量影响。
+
+```text
+单次 KV 传输时间下限 ≈ 实际需要传输的 KV 字节数 / 实际有效吞吐
+```
+
+- H100 普通网卡更快，不会消除 A100 侧的带宽上限。
+- 两个 H100 池的普通网络规格也不能按每 GPU 400 Gbps、整机 3.2 Tbps 的 IB 数字估算。
+- 长上下文和高并发会同时增加 KV 容量、传输时间和排队；应按第 12 节验证同一 SLO 下的 goodput。
+- 两侧都能完成模型推理不代表 KV 格式、dtype、TP 分片和 connector 相互兼容，仍需端到端正确性验证。
+
+因此：**IB 是硬约束时，优先验证单池双逻辑角色；异构 GPU 或独立节点池生命周期是硬约束时，先评估普通网络能否满足 KV 交接预算，再决定是否采用该 P/D 拓扑。**
+
+### 15.11 IB 验收清单：不以调度成功代替数据路径证明
+
+- [ ] 核对节点的 `spec.providerID` 和 Azure VMSS 实际配置，确认底层资源与 placement/隔离域，而不只看 node pool 标签。
+- [ ] 检查驱动及 `ibv_devinfo` / `rdma link`；设备存在只是前置条件，不是跨节点连通证明。
+- [ ] 确认 Pod 实际获得 GPU 与 RDMA NIC，GPU/NIC 对齐符合所选传输栈要求。
+- [ ] 运行跨节点 RDMA 带宽/延迟测试，再运行 GPU buffer 或实际 KV-cache 传输测试；Pod IP `iperf` 不能替代 IB 测试。
+- [ ] 从 UCX/NIXL/NCCL 或所用 connector 的日志/指标确认实际 transport，没有静默回退到 Socket/TCP；NCCL 测试也不能代替未使用 NCCL 的 KV connector 验证。
+- [ ] 测量并发 KV 传输及 TP/EP 等流量争用下的吞吐和 P95/P99 延迟，不仅测单连接峰值。
+- [ ] 节点扩容、升级和替换后重新验证角色放置与 IB 路径，避免原始节点通过但新增节点不满足条件。
+
+核对日期：2026-12-24。以上是官方边界与部署建议，**不是已在本订阅部署并测得的性能结果**。
 
 ---
 
@@ -1430,3 +1536,6 @@ AKS
 24. [Azure ND H200 v5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nd-h200-v5-series)。`Standard_ND96isr_H200_v5` 的 8×H200、显存及 IB 规格。
 25. [Azure NC H100 v5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ncadsh100v5-series)。H100 NVL 单卡/双卡配置与普通网络带宽上限。
 26. [Azure NC A100 v4](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series)。A100 PCIe 配置、普通网络带宽及新增容量说明。
+
+27. [Azure InfiniBand 配置与集群边界](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/high-performance-compute/setup-infiniband#cluster-configuration-options)。VMSS 隔离、placement 条件，以及不同 VMSS 之间不互通的标准部署边界。
+28. [AKS managed DRANET](https://learn.microsoft.com/en-us/azure/aks/managed-support-for-dranet)。版本要求、节点池级驱动管理、DRA 设备分配及支持限制；不是跨 VMSS IB 组网能力。
