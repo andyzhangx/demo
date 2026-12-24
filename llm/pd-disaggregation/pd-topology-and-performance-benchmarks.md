@@ -9,12 +9,13 @@
 - **第 9 节：多节点公开报告**。包括 Mooncake/SGLang、llm-d、Dynamo，并区分直接对照、阶段容量、KV 微基准与拓扑优化。
 - **第 10 节：单节点与多节点的综合分析**。分析隔离收益、跨节点成本、公平比较方法和 KAITO 双节点实验矩阵。
 - **第 11 节：Splitwise / DistServe 论文实验**。列出 P/D 节点数、GPU 与 TP/PP 配置、性能结果，并严格区分实机、集群仿真和布局推导。
+- **第 12 节：跨节点网络选型与收益门槛**。计算 KV 容量、交接延迟及请求率带宽需求，说明 RDMA 硬件、Azure 示例和同资源对照方法。
 
 各组测试来自不同项目和实验条件，不能跨表直接比较性能，也不能把其他项目的数据当作 llm-d 或 KAITO 的实测结果。
 
 > **结论先行：单节点多 GPU P/D 有公开的正向性能证据，最明确的是指定延迟门槛下的 goodput 提升；但不保证原始吞吐、TTFT、TPOT 或能效同时改善。AMD 的 8×MI300X 同 GPU 预算案例在指定负载下，延迟达标请求由 30/100 提高到 73/100；Dynamo 和 2×A100 对照则展示了 P/D 不占优的指标或条件。不能用一个加速倍数概括所有单节点部署。多节点也有正向证据：llm-d 双节点同 16 GPU 对照在中等并发下吞吐更高，Mooncake 双 A10 对照在吞吐接近时平均 ITL 降低约 30%，但部分 TTFT 指标变差。各报告不足以直接证明多节点 P/D 比单节点 P/D 更快。**
 
-核对日期：2026-12-23；第 11 节论文配置与性能补充核对于 2026-12-24。
+核对日期：2026-12-23；第 11–12 节论文配置、性能与网络选型补充核对于 2026-12-24。
 
 > **llm-d 案例一句话：16 张 GPU 平均分给 Prefill 和 Decode；Prefill 使用 8 个单卡实例分担输入计算，Decode 使用 2 个四卡实例协同生成输出。`replicas` 控制实例数量，`--tensor-parallel-size` 控制实例内部并行度，GPU resources 和调度策略负责实际资源及节点布局。**
 >
@@ -813,7 +814,178 @@ DistServe 的 goodput 是**满足 TTFT / TPOT 延迟目标及指定达标比例�
 
 ---
 
-## 12. 参考资料
+## 12. 跨节点 P/D：需要多大带宽和什么硬件才能优于混部？
+
+**不存在“达到 200G / 400G 就必然优于不分离”的统一门槛。** 判断标准是：P/D 分离减少的计算干扰、排队和资源浪费，能否覆盖跨节点 KV Cache 传输、额外调度及布局转换的代价，并在相同资源预算和 SLO 下提高 goodput 或降低成本。
+
+本节的带宽数字是**显式假设下的容量估算，不是实测性能，也不是采购保证**。对大模型、长输入、高并发，200/400 Gbps 及以上的 RDMA 网络和 GPUDirect RDMA 是合理的评估起点；实际需要单端口、多端口还是每 GPU 一条链路，必须按 KV 数据量、请求率和允许的交接延迟计算。小 KV、低请求率或宽松 SLO 下，较低带宽也可能获益。
+
+### 12.1 先计算实际传输的 KV Cache
+
+对于常见的 MHA / GQA、全注意力且各层 KV 结构一致的模型，单请求完整 prompt 的 KV 大小近似为：
+
+```text
+S_KV（bytes）= 2 × L × H_KV × D_head × N_input × bytes_per_element
+
+L                 = 层数
+H_KV              = KV head 数，不是 query head 数
+D_head            = 每个 head 的维度
+N_input           = 输入 token 数
+bytes_per_element = KV 精度对应字节数，例如 BF16 为 2
+2                 = K 和 V 两份数据
+```
+
+注意：
+
+- 权重使用 FP8 / INT4，**不意味着 KV Cache 也使用该精度**。
+- MLA、滑动窗口注意力、混合注意力层等应按实际结构另算。
+- Prefix cache、KV 压缩、跨端缓存复用会改变实际传输量；仅在 P 侧命中缓存不一定减少 P→D 的传输。
+- TP 分片可以降低单 rank 的数据量，但不等于整个请求的总流量同比下降；KV 复制、fan-out、padding 和重排可能增加流量。
+
+**示例：Llama-3 类 70B GQA 配置，BF16 KV、8K 输入。** 下表是计算假设，不是指定推理引擎的实测内存占用。
+
+| 参数 | 值 |
+|---|---:|
+| 层数 | 80 |
+| KV heads | 8 |
+| Head dimension | 128 |
+| KV 元素大小 | 2 bytes |
+| 输入 token 数 | 8,192 |
+| 每 token KV | 327,680 bytes = 320 KiB |
+| 每请求完整 prompt KV | 2,684,354,560 bytes = **2.5 GiB** |
+
+GiB 使用 2^30 bytes，网络 GB/s 使用 10^9 bytes/s；Gbps 为 bit/s，不能直接与 GB/s 混用。
+
+### 12.2 单请求延迟：25G / 100G / 200G / 400G 能传多快？
+
+假设每请求传输 2.5 GiB KV，有效吞吐为标称带宽的 **70%**：
+
+```text
+B_effective（bytes/s）= B_nominal（Gbps）× 10^9 ÷ 8 × 0.70
+T_transfer（s）      = S_KV ÷ B_effective
+```
+
+| 请求实际可用的标称带宽 | 假设有效吞吐 | 完整 KV 传输时间 |
+|---|---:|---:|
+| 25 Gbps | 2.19 GB/s | 约 **1.23 s** |
+| 100 Gbps | 8.75 GB/s | 约 **307 ms** |
+| 200 Gbps | 17.5 GB/s | 约 **153 ms** |
+| 400 Gbps | 35 GB/s | 约 **77 ms** |
+| 800 Gbps | 70 GB/s | 约 **38 ms** |
+
+**70% 是算例假设，不是 RDMA 或 TCP 的固定效率。** 表格未计入排队、内存注册、同步、KV 重排等，也未扣除计算与传输的重叠；不是可直接加到 TTFT 上的实测延迟。若 P 返回第一个 token，交接成本可能主要暴露在第二个 token 的间隔上。
+
+这里的带宽必须是**请求实际可利用的带宽**：
+
+- Node 配有 8 个 400G 端口，不意味着单请求自动获得 3.2 Tbps。
+- 必须由 KV 分片、GPU/NIC 映射和 connector 支持多 rail 并行。
+- 并发请求会共享链路，不能都按独占带宽估算。
+
+**延迟盈亏示例：**假设分离在其他部分净节省 100 ms、没有计算/传输重叠，那么 100G / 200G 的传输耗时已经超过收益；400G 的约 77 ms 才有机会获益，但只剩约 23 ms 承担其他新增开销。
+
+这只是特定请求延迟的近似判断。分层传输可以降低暴露在关键路径上的成本，但不会自动消除实际网络流量；goodput 还取决于资源利用率和 SLO，不能只做单请求时间相减。
+
+### 12.3 持续请求率：单请求传得快，不等于总流量撑得住
+
+对每个 P 出口、D 入口和共享交换网络瓶颈，稳定运行的必要条件为：
+
+```text
+B_effective > λ_handoff × E[S_wire]
+
+λ_handoff = 每秒经过该瓶颈的 P→D 交接请求数
+E[S_wire] = 每请求实际通过该瓶颈的平均 KV 字节数
+```
+
+仍按 2.5 GiB/请求、70% 有效率计算：
+
+| 经过同一瓶颈的请求率 | 持续 KV 数据量 | 折算的标称带宽需求 |
+|---|---:|---:|
+| 10 请求/秒 | 约 26.8 GB/s | 约 **307 Gbps** |
+| 20 请求/秒 | 约 53.7 GB/s | 约 **614 Gbps** |
+
+上述只是平均容量估算，**未留请求突发、长 prompt、网络争用和 P99 延迟余量**。不能将链路持续压到容量边缘仍假设延迟稳定。
+
+因此，400G 可能满足一个请求的传输延迟，却不足以承载同一链路上 20 RPS 的持续流量。多个 P 节点向一个 D 节点发送时，还要检查 D 侧 incast、接收带宽和排队；如果 TP / EP 通信也使用同一网络，必须计入总带宽预算。
+
+### 12.4 硬件和数据路径：不只是买一张高速网卡
+
+```text
+P GPU 显存
+  → GPU–NIC PCIe / NUMA 路径
+  → RDMA NIC
+  → 足够交换容量、低拥塞的网络
+  → RDMA NIC
+  → D GPU 显存
+```
+
+| 部件 | 选型 / 验证要求 |
+|---|---|
+| 网络链路 | InfiniBand 或正确配置的 RoCEv2；按计算选择 200G、400G、800G 或多端口，而不是统一规定最低档位 |
+| GPU 数据路径 | 支持并实际启用 GPUDirect RDMA，避免不必要的 CPU 内存中转；RDMA 不是“能够运行”的绝对前提，但大 KV、高并发时通常更合适 |
+| GPU–NIC 拓扑 | 检查 PCIe 代际、lane 数、共享上行、NUMA 位置和 GPU/NIC 亲和性，避免主机侧成为瓶颈 |
+| 交换网络 | NIC、交换机端口、线缆和实际路由匹配；检查超售和拥塞；RoCE 需正确的拥塞控制及流量类别配置 |
+| 多 GPU / 多 NIC | 验证 connector 实际使用了目标端口及多 rail，而不只是机器上存在这些设备 |
+| 传输软件 | 使用支持对应 GPU/RDMA 后端的 NIXL/UCX、Mooncake 等路径；检查日志与测量，确认未回退到 TCP 或 CPU staging |
+| Kubernetes | Pod 能访问 GPU 和 RDMA 设备，驱动与容器栈兼容；设备插件及网络配置适配所用方案；KV 数据面不应无意走普通 overlay |
+| 节点内互连 | NVLink / NVSwitch 服务于节点内通信，不能替代普通 GPU 服务器间的 RDMA 网络 |
+
+RDMA 小包延迟或 CPU 内存 `iperf` 结果都不足以代表 KV 交接性能。应测试**真实 GPU buffer、实际 KV block 大小、目标 TP/PP 布局和目标并发**。NIXL 提供 NIXLBench / KVBench 等工具，但最终仍需端到端服务压测。
+
+来源：[NIXL 项目及 benchmark 文档入口](https://github.com/ai-dynamo/nixl)。
+
+### 12.5 Azure 硬件示例：ND H100 v5
+
+Azure 官方规格为 `Standard_ND96isr_H100_v5` 给出：
+
+- 每 VM **8 × H100 80GB**。
+- 每 GPU 配有独立的 **400 Gbps NVIDIA Quantum-2 CX7 InfiniBand** 连接。
+- 每 VM 聚合互连带宽 **3.2 Tbps**，支持 **GPUDirect RDMA**。
+- 官方说明同一 VM Scale Set 中的 VM 间自动配置这些连接；实际 Kubernetes 部署还需要检查设备暴露和使用路径，不能直接外推为任意节点之间都能使用该互连。
+
+**普通 VM 网络与 InfiniBand 是两条不同路径。** 同一规格页列出的普通网络带宽 **80,000 Mbps（80 Gbps）**，不是上面的 3.2 Tbps IB 带宽。购买支持 IB 的 SKU 不代表应用自动走 IB；需要验证 KV connector 的 transport、设备选择和实际 GPU→GPU 带宽。
+
+这是可用硬件能力的示例，不是对 P/D 收益、节点可用容量或单请求 3.2 Tbps 的承诺。
+
+来源：[Azure ND-H100-v5 官方规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndh100v5-series)。
+
+### 12.6 高带宽也不保证分离获益
+
+以下情况可能使混部仍然更好：
+
+- 低负载下几乎没有 P/D 干扰，分离只增加交接成本。
+- P/D 资源比例不合适，一侧排队、一侧空闲。
+- 模型权重副本和运行显存预算受限，或需要额外的布局转换与 KV 复制。
+- 混部已经使用合理的 chunked prefill、连续 batching 和调度策略，干扰并非主要瓶颈。
+- 高端网络和专用 P/D 资源池增加的成本超过效率收益。
+
+第 11 节 DistServe 的 **25 Gbps 测试床不能证明 25G 足够跨节点传输完整 KV**：其低带宽放置策略将对应层的 P/D 阶段共置，以减少这类跨节点流量。
+
+### 12.7 同资源对照：如何确定硬件配置真的带来净收益？
+
+当每个 Node 都能独立承载完整模型时，可在相同两台 GPU Node 上开始：
+
+| 对照组 | 部署方式 |
+|---|---|
+| 不分离 | 两个 Node 各自运行完整 P+D 服务，前端负载均衡 |
+| 跨节点分离 | 一个 Node 负责 P，另一个负责 D；随后根据阶段容量继续调优配比 |
+
+如果模型无法装入单个 Node，则两组都必须使用可行的模型并行布局并重新定义相同 GPU 预算，不能用不可运行的单节点副本作基线。
+
+固定总 GPU 数、模型和 KV 精度、输入/输出长度分布、缓存条件与 SLO；分别合理调优两组 batching / TP 等参数，记录全部差异。使用相同到达负载并扫描请求率，避免只挑一个有利并发点。
+
+重点测量：
+
+1. GPU→GPU KV 有效吞吐，以及 P50 / P95 / P99 交接延迟和实际传输字节数。
+2. 并发下各端口利用率、网络积压、P/D 队列与 GPU 空闲时间。
+3. 同一 TTFT / ITL 门槛及达标比例下的最大 goodput。
+4. TTFT、第二 token 间隔、ITL 分布、端到端延迟、错误/超时率和成本/请求。
+5. 不同 prompt 长度、输出长度及低/中/高负载下的收益边界。
+
+**选型结论：对本节假设的 70B / BF16 KV / 8K 输入场景，400G RDMA 值得作为验证起点；100G 是否够用取决于请求率、传输重叠和允许的交接延迟，25G 则容易成为瓶颈。真正门槛由“每请求实际 KV × 请求率”和“允许暴露的交接延迟”共同决定，最终以同资源、同 SLO 的端到端 goodput 和成本结果验收。**
+
+---
+
+## 13. 参考资料
 
 1. [原始测试博客：Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)。测试配置、负载、传输和拓扑优化结果来自此文。
 2. [llm-d P/D guide（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/pd-disaggregation/README.md)。包含默认 1P TP1 + 1D TP4、部署流程与 connector 说明。
@@ -836,3 +1008,6 @@ DistServe 的 goodput 是**满足 TTFT / TPOT 延迟目标及指定达标比例�
 
 18. [Splitwise 论文 v1](https://arxiv.org/html/2311.18677v1)。§IV-D / Figure 12 的集群配置示例、§V-A / §V-B 的双机实测，以及 §V-C / §V-D 的集群仿真。
 19. [DistServe 论文 v2 附录 B](https://arxiv.org/html/2401.09670v2#A2)。P / D 的 TP、PP 与每实例 GPU 数；结合 §4.2、§6.1–§6.2 解读，不将 GPU 配置直接等同于独占物理节点数。
+
+20. [Azure ND-H100-v5 官方规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndh100v5-series)。每 GPU 400 Gbps InfiniBand、每 VM 3.2 Tbps、GPUDirect RDMA，以及独立的普通 VM 网络规格。
+21. [NVIDIA Inference Xfer Library（NIXL）](https://github.com/ai-dynamo/nixl)。GPU 数据传输后端、UCX 及 NIXLBench / KVBench 文档入口。
