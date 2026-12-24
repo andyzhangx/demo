@@ -8,12 +8,13 @@
 - **第 8 节：单节点 P/D 是否有正向性能提升**。按指标、对照口径和负载条件总结证据，并给出 KAITO 测试建议。
 - **第 9 节：多节点公开报告**。包括 Mooncake/SGLang、llm-d、Dynamo，并区分直接对照、阶段容量、KV 微基准与拓扑优化。
 - **第 10 节：单节点与多节点的综合分析**。分析隔离收益、跨节点成本、公平比较方法和 KAITO 双节点实验矩阵。
+- **第 11 节：Splitwise / DistServe 论文实验**。列出 P/D 节点数、GPU 与 TP/PP 配置、性能结果，并严格区分实机、集群仿真和布局推导。
 
 各组测试来自不同项目和实验条件，不能跨表直接比较性能，也不能把其他项目的数据当作 llm-d 或 KAITO 的实测结果。
 
 > **结论先行：单节点多 GPU P/D 有公开的正向性能证据，最明确的是指定延迟门槛下的 goodput 提升；但不保证原始吞吐、TTFT、TPOT 或能效同时改善。AMD 的 8×MI300X 同 GPU 预算案例在指定负载下，延迟达标请求由 30/100 提高到 73/100；Dynamo 和 2×A100 对照则展示了 P/D 不占优的指标或条件。不能用一个加速倍数概括所有单节点部署。多节点也有正向证据：llm-d 双节点同 16 GPU 对照在中等并发下吞吐更高，Mooncake 双 A10 对照在吞吐接近时平均 ITL 降低约 30%，但部分 TTFT 指标变差。各报告不足以直接证明多节点 P/D 比单节点 P/D 更快。**
 
-核对日期：2026-12-23。
+核对日期：2026-12-23；第 11 节论文配置与性能补充核对于 2026-12-24。
 
 > **llm-d 案例一句话：16 张 GPU 平均分给 Prefill 和 Decode；Prefill 使用 8 个单卡实例分担输入计算，Decode 使用 2 个四卡实例协同生成输出。`replicas` 控制实例数量，`--tensor-parallel-size` 控制实例内部并行度，GPU resources 和调度策略负责实际资源及节点布局。**
 >
@@ -708,7 +709,111 @@ A10 对照使用 **两台 A10 服务器**和 `Qwen2.5-7B-Instruct-GPTQ-Int4`，�
 
 **建议结论口径：如果主要业务痛点是流式输出抖动，多节点 P/D 很值得评估；如果痛点是首 token 或低负载成本，则必须特别检查新增排队与 KV 传输。采用与否应由同资源、同 SLO 的实测净收益决定，不能由“多节点”或“P/D”标签决定。**
 
-## 11. 参考资料
+## 11. 论文实测与仿真：Splitwise / DistServe 的节点配置及性能
+
+本节补充两篇基础论文的实验规模和性能结果，便于区分“跨机器 PD 分离”与“仅在不同 GPU 上分离”。**Node 指一台 GPU 服务器或整机 VM，不是 GPU、进程或模型实例。** 本节使用 Splitwise arXiv v1 和 DistServe arXiv v2；配置与指标均按所引用版本解读。
+
+### 11.1 Splitwise：实机为 1P Node + 1D Node
+
+Splitwise 将 Prefill（论文称 prompt）与 Decode（论文称 token generation）放到不同机器上，通过 InfiniBand 传输 KV Cache。每台机器内使用 8 路 TP。
+
+论文 §V-A 的完整硬件环境有 **2 台 DGX-A100 + 2 台 DGX-H100**；§V-B 的端到端实验使用双机 Splitwise 配置，与单机基线比较。不能把整个硬件环境误写成一次测试使用 `2P + 2D`。
+
+| 实机测试配置 | Prefill Node | Decode Node | 单次测试合计 | 每个 Node 的 GPU | 节点间网络 |
+|---|---:|---:|---:|---|---|
+| A100 双机配置 | 1 | 1 | 2 | 8 × A100 | InfiniBand，200 Gbps |
+| H100 双机配置 | 1 | 1 | 2 | 8 × H100 | InfiniBand，400 Gbps |
+
+实机测试覆盖 BLOOM-176B、Llama2-70B 的测量；不能把下面的传输延迟视为任意模型、上下文长度或网络条件下的固定值。
+
+| 实机性能结果 | 结果 | 条件 / 解读 |
+|---|---|---|
+| KV Cache 传输开销 | 相对 prompt 计算时间 **<7%** | §V-B、Figure 13 的测试范围 |
+| 分层传输未被计算掩盖的延迟 | A100 约 **8 ms**；H100 约 **5 ms** | 优化后的 per-layer transfer；不是完整 KV Cache 传输总耗时 |
+| H100 端到端延迟开销 | Splitwise **0.8%**；串行传输随大 prompt 增至 **3%** | Figure 14，coding trace，双机对单机，均不 batching |
+| 第二个 token 的延迟开销 | Splitwise **16.5%**；串行传输 **64%** | 同一实机实验；不能理解为所有 decode token 的平均 TPOT 开销 |
+
+来源：[Splitwise §V-A / §V-B，Figures 13–14](https://arxiv.org/html/2311.18677v1#S5)。
+
+### 11.2 Splitwise：几十个 Node 的结果属于集群仿真
+
+论文明确说明，大规模集群设计使用**基于实机性能测量的事件驱动仿真器**，并使用生产请求的 prompt / output 长度分布。以下不是几十台服务器的实机压测。
+
+| 配置 / 工作负载 | Prefill Node | Decode Node | 合计 | 评估目标 | 证据位置 |
+|---|---:|---:|---:|---|---|
+| AA / coding | 55 | 15 | 70 | 等功耗、吞吐优化 | §V-C / Figure 15 |
+| HH / coding | 35 | 5 | 40 | 等功耗、吞吐优化 | §V-C / Figure 15 |
+| HH / conversation | 25 | 15 | 40 | 等功耗、吞吐优化 | §V-C / Figure 15 |
+| HH / coding | 27 | 3 | 30 | 达到 **70 RPS** 的成本最优示例 | §IV-D / Figure 12 |
+
+AA 表示两侧都使用 A100，HH 表示两侧都使用 H100。表中为配置的 prompt / token 资源池规模；调度器还可通过 mixed pool 动态调整角色，并非每台机器始终只执行一个阶段。
+
+论文摘要报告的集群级收益为：
+
+- **吞吐达到 1.4×、成本降低 20%**；或
+- **相同成本与功耗预算下，吞吐达到 2.35×**。
+
+这些是不同集群设计和评估条件下的汇总结果，**不能直接归到上表某一行，更不能归到 `1P + 1D` 的实机测试**。本节没有建立摘要收益与各个节点配置的一一对应关系。
+
+吞吐评估还要求同时满足 TTFT、TBT、E2E 的 P50 / P90 / P99 共九个 SLO；不等同于不约束延迟的最大 token/s。
+
+来源：[Splitwise §IV-D / Figure 12](https://arxiv.org/html/2311.18677v1#S4.SS4)、[§V-A / §V-C / §V-D](https://arxiv.org/html/2311.18677v1#S5)、[摘要](https://arxiv.org/abs/2311.18677v1)。
+
+### 11.3 DistServe：4 Node 测试床，不是固定的 2P Node + 2D Node
+
+DistServe §6.1 的实机测试床为：
+
+- **4 个 Node，共 32 张 A100-SXM4-80GB**，每个 Node 8 张 GPU；
+- 节点内 GPU 使用 NVLink，论文给出 600 GB/s；
+- 节点间带宽为 **25 Gbps**，所以主实验使用 §4.2 的低节点间带宽放置策略。
+
+**P / D 的 GPU 分离不等于物理 Node 分离。** §4.2 将 P / D 中负责相同层的流水线阶段放在同一 Node，以避免跨节点传输大量 KV Cache；不同流水线阶段可以跨 Node。因此，不能把 4 Node 测试床写成固定的 `2P + 2D` 独占节点池。
+
+附录 B 明确列出的，是每个 P / D 实例的 TP / PP 配置：
+
+| 模型 / 数据集 | P TP | P PP | P GPU / 实例 | D TP | D PP | D GPU / 实例 | P / D 独占 Node 数 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| OPT-13B / ShareGPT | 2 | 1 | 2 | 1 | 1 | 1 | 未单独列出；P / D 可以共享 Node |
+| OPT-66B / ShareGPT | 4 | 1 | 4 | 2 | 2 | 4 | 未单独列出；不能按 GPU 数直接换算 |
+| OPT-66B / LongBench | 4 | 1 | 4 | 2 | 2 | 4 | 同上 |
+| OPT-66B / HumanEval | 4 | 1 | 4 | 2 | 2 | 4 | 同上 |
+| OPT-175B / ShareGPT | 3 | 3 | 9 | 4 | 3 | 12 | 未单独列出；见下方布局推导与限制 |
+
+GPU / 实例由 `TP × PP` 计算，不包含额外实例复制，也不代表整个测试床使用量。
+
+**OPT-175B 的三节点布局仅是推导，不是论文明确报告的实际节点计数：**结合附录 B 的配置和 §4.2 的同层共置规则，可构造 3 个 Node、每个 Node 放 3 张 P GPU + 4 张 D GPU 的布局。但正文 §6.2 又写到 OPT-175B 使用 **4 machines**。这两个表述不能直接拼接成一个已证实的物理部署；因此，本节不将“实际 P / D 各用了 3 个 Node”作为确定结论，更不能写成 3P + 3D 共 6 个独占 Node。
+
+来源：[DistServe §4.2](https://arxiv.org/html/2401.09670v2#S4.SS2)、[§6.1 / §6.2](https://arxiv.org/html/2401.09670v2#S6)、[附录 B](https://arxiv.org/html/2401.09670v2#A2)。
+
+### 11.4 DistServe 性能结果：按 goodput 与 SLO 解读
+
+DistServe 的 goodput 是**满足 TTFT / TPOT 延迟目标及指定达标比例的请求处理能力**，与无延迟约束的原始吞吐不同。
+
+| 结果范围 | 论文报告结果 | 对比基线 / 限制 |
+|---|---|---|
+| 摘要总体结果 | 最高 **4.48×** 请求处理能力，或 **10.2×** 更严格的 SLO | 论文总体摘要口径，超过 90% 请求满足延迟约束；不是每个模型均达到该收益 |
+| §6.2 不同模型规模 | **2.0–3.41×** 更高请求率，或 **1.6–7.4×** 更严格的 SLO | 对比 vLLM；90% SLO attainment；不同模型 / 条件对应不同值 |
+| §6.2 不同应用 | **3.2–4.48×** 更高请求率，或 **4.6–12.6×** 更严格的 SLO | 对比 vLLM；90% SLO attainment；不同数据集 / 条件对应不同值 |
+
+正文应用实验中的 **12.6×** 与摘要的 **10.2×** 是原文分别给出的数字；这里保留其各自来源，不将摘要数字当作所有图表的统一最大值。
+
+论文为不同系统选择并行策略，并按 GPU 数归一化请求率。因此，上述收益**不能直接理解为同样 P / D Node 配比下的绝对集群吞吐倍数**，也不能未经复测外推到现代模型、vLLM 版本或其他网络配置。
+
+来源：[DistServe 摘要](https://arxiv.org/abs/2401.09670v2)、[§6.1–§6.2](https://arxiv.org/html/2401.09670v2#S6)。
+
+### 11.5 节点规模与证据类型汇总
+
+| 系统 | 可确认的节点信息 | 性能证据类型 | 不应作出的推断 |
+|---|---|---|---|
+| Splitwise 双机实测 | **1P Node + 1D Node** | 真实硬件，KV 传输与端到端延迟测量 | 不应将大规模仿真的 1.4× / 2.35× 收益归到双机实测 |
+| Splitwise 集群设计 | 例如 **55P+15D、35P+5D、25P+15D、27P+3D** | 基于实机数据的集群仿真 | 不应称为 30–70 Node 实机压测 |
+| DistServe | **4 Node / 32 GPU 测试床**；P / D GPU 可共享物理 Node | 实机 goodput / SLO 评估 | 不应写成固定的 2P+2D，或把 TP / PP 配置直接换算为独占 Node 数 |
+
+**结论：Splitwise 是明确的跨物理节点 PD 分离实测案例；DistServe 更适合说明带宽感知的 GPU / 流水线阶段放置，以及在延迟约束下优化 goodput。**
+
+---
+
+## 12. 参考资料
 
 1. [原始测试博客：Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)。测试配置、负载、传输和拓扑优化结果来自此文。
 2. [llm-d P/D guide（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/pd-disaggregation/README.md)。包含默认 1P TP1 + 1D TP4、部署流程与 connector 说明。
@@ -728,3 +833,6 @@ A10 对照使用 **两台 A10 服务器**和 `Qwen2.5-7B-Instruct-GPTQ-Int4`，�
 15. [Mooncake / SGLang P/D 性能报告](https://kvcache-ai.github.io/Mooncake/performance/sglang/sglang-benchmark-results-v1.html)。两个 A10 节点的混部对照，以及独立的双 H20 节点 KV 传输微基准。
 16. [llm-d v0.2 性能报告](https://llm-d.ai/blog/llm-d-v0.2-our-first-well-lit-paths)。Llama-Scout、双 8×H200 节点、相同 16 GPU 预算下的混部与 P/D Pareto 曲线。
 17. [Dynamo 0.4 性能报告](https://developer.nvidia.com/blog/dynamo-0-4-delivers-4x-faster-performance-slo-based-autoscaling-and-real-time-observability/)。DeepSeek-R1 671B、64×GB200 的 2.5× 每 GPU 吞吐结果；物理节点数未披露，需区别同文其他模型与预测示例。
+
+18. [Splitwise 论文 v1](https://arxiv.org/html/2311.18677v1)。§IV-D / Figure 12 的集群配置示例、§V-A / §V-B 的双机实测，以及 §V-C / §V-D 的集群仿真。
+19. [DistServe 论文 v2 附录 B](https://arxiv.org/html/2401.09670v2#A2)。P / D 的 TP、PP 与每实例 GPU 数；结合 §4.2、§6.1–§6.2 解读，不将 GPU 配置直接等同于独占物理节点数。
