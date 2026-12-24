@@ -12,12 +12,13 @@
 - **第 12 节：跨节点网络选型与收益门槛**。计算 KV 容量、交接延迟及请求率带宽需求，说明 RDMA 硬件、Azure 示例和同资源对照方法。
 - **第 13 节：固定两个 GPU Node 的收益与限制**。对比两个完整副本和固定 1P+1D，分析流式稳定性、goodput、阶段配比、可用性及验收标准。
 - **第 14 节：异构 GPU 的阶段分离**。分析 H100 Prefill + A100 Decode 的 Splitwise 案例、仿真证据边界，以及异构混部公平对照和兼容性要求。
+- **第 15 节：Azure GPU SKU 组合**。列出 ND/NC 的 H100、A100、H200 候选搭配，区分硬件规格、网络路径与 AKS 部署支持。
 
 各组测试来自不同项目和实验条件，不能跨表直接比较性能，也不能把其他项目的数据当作 llm-d 或 KAITO 的实测结果。
 
 > **结论先行：单节点多 GPU P/D 有公开的正向性能证据，最明确的是指定延迟门槛下的 goodput 提升；但不保证原始吞吐、TTFT、TPOT 或能效同时改善。AMD 的 8×MI300X 同 GPU 预算案例在指定负载下，延迟达标请求由 30/100 提高到 73/100；Dynamo 和 2×A100 对照则展示了 P/D 不占优的指标或条件。不能用一个加速倍数概括所有单节点部署。多节点也有正向证据：llm-d 双节点同 16 GPU 对照在中等并发下吞吐更高，Mooncake 双 A10 对照在吞吐接近时平均 ITL 降低约 30%，但部分 TTFT 指标变差。各报告不足以直接证明多节点 P/D 比单节点 P/D 更快。**
 
-核对日期：2026-12-23；第 11–14 节论文配置、性能、网络选型、两节点与异构 GPU 分析补充核对于 2026-12-24。
+核对日期：2026-12-23；第 11–15 节论文配置、性能、网络选型、两节点、异构 GPU 与 Azure SKU 分析补充核对于 2026-12-24。
 
 > **llm-d 案例一句话：16 张 GPU 平均分给 Prefill 和 Decode；Prefill 使用 8 个单卡实例分担输入计算，Decode 使用 2 个四卡实例协同生成输出。`replicas` 控制实例数量，`--tensor-parallel-size` 控制实例内部并行度，GPU resources 和调度策略负责实际资源及节点布局。**
 >
@@ -1259,7 +1260,145 @@ Splitwise 还研究了 **Splitwise-HHcap**：
 
 ---
 
-## 15. 参考资料
+## 15. 异构 P/D 对应的 Azure GPU SKU 组合
+
+本节将第 14 节的异构思路映射到具体 Azure SKU。**这些是硬件角色的候选组合，不是已经验证的 Azure 异构 P/D 性能报告或部署支持矩阵。** SKU 规格来自 Azure 官方文档；没有检查特定订阅的配额、区域容量、实际价格或 AKS 支持情况。
+
+**最接近 Splitwise-HA 的候选是 ND H100 v5 做 P + NDm A100 v4 做 D；如果更关注 Decode 的 KV 容量，可以评估 ND H100 v5 做 P + ND H200 v5 做 D。** 前提是实际跨节点 KV 数据路径满足要求。
+
+> **Azure 特别注意：两个 SKU 都支持 InfiniBand，不代表它们之间自动具有可用的 RDMA 互连。** 跨 SKU、跨 VMSS、跨 AKS 节点池的网络支持和实际带宽必须单独确认。同一 VNet 或可用区不构成 IB 互通证明。
+
+### 15.1 候选组合总览
+
+| 场景 | Prefill SKU | Decode SKU | 单节点 GPU 配置 | 评估目的 |
+|---|---|---|---|---|
+| 复用 A100、接近 Splitwise-HA | `Standard_ND96isr_H100_v5` | `Standard_ND96amsr_A100_v4` | P：8×H100 80GB；D：8×A100 80GB | 利用 H100 的 P 性能，评估 A100 的 D 成本效率 |
+| Decode 显存容量/带宽优先 | `Standard_ND96isr_H100_v5` | `Standard_ND96isr_H200_v5` | P：8×H100 80GB；D：8×H200 141GB | 为 D 提供更多 KV 空间和更高显存带宽 |
+| 单卡级功能验证 | `Standard_NC40ads_H100_v5` | `Standard_NC24ads_A100_v4` | P：1×H100 NVL 94GB；D：1×A100 PCIe 80GB | 验证异构 KV 交接、正确性与调度，缩小机器规模 |
+| 两卡级验证 | `Standard_NC80adis_H100_v5` | `Standard_NC48ads_A100_v4` | P：2×H100 NVL 94GB；D：2×A100 PCIe 80GB | 验证多 GPU 配置，容纳更大模型或更多 KV |
+
+前两组偏高性能集群候选，后两组偏功能/小规模性能验证。**NC 与 ND 即使都使用 H100/A100，也不能视为相同计算形态或互连配置。** 不应将 ND 的 NVLink/IB 拓扑直接套用到 NC；TP 和传输布局应按实际设备重新验证。
+
+### 15.2 组合 A：ND H100 → NDm A100，接近论文的新旧 GPU 复用思路
+
+```text
+P：Standard_ND96isr_H100_v5
+   8 × H100 80GB
+              │
+              └── KV Cache ──→ D：Standard_ND96amsr_A100_v4
+                                  8 × A100 80GB
+```
+
+适合优先评估的条件：
+
+- 已有可用 A100 容量，希望继续利用，而不是将两个阶段全部迁到 H100。
+- Prefill 更需要 H100 的计算能力，A100 能满足目标 Decode ITL 和并发。
+- 实际价格、阶段比例和网络路径允许获得净成本收益。
+
+主要风险是 A100 Decode 跟不上 H100 Prefill，使固定 1P:1D 失衡；另外，跨节点传输受慢端和实际网络路径限制。Splitwise 的集群仿真收益不能直接当作这两个 Azure SKU 的实测收益。
+
+**不要混淆两个 A100 SKU：**
+
+| Azure SKU | 单节点 GPU 配置 |
+|---|---|
+| `Standard_ND96asr_v4` | **8×A100 40GB** |
+| `Standard_ND96amsr_A100_v4` | **8×A100 80GB** |
+
+如果 D 要承载大量 KV Cache，通常先评估 80GB 的 NDm 型号；容量是否够用仍取决于权重、KV 精度、上下文和并发，不能只看总显存相加。
+
+来源：[ND H100 v5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndh100v5-series)、[NDm A100 v4（80GB）](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndma100v4-series)、[ND A100 v4（40GB）](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndasra100v4-series)。
+
+### 15.3 组合 B：ND H100 → ND H200，强调 Decode 容量和带宽
+
+```text
+P：Standard_ND96isr_H100_v5       D：Standard_ND96isr_H200_v5
+   8 × H100 80GB          ──→       8 × H200 141GB
+```
+
+**D 不一定应该使用更老的 GPU。** 显存更大、带宽更高的新 GPU，也可能更适合目标 Decode 负载。
+
+Azure ND H200 v5 官方规格给出：
+
+- 每 GPU **141GB HBM**、**4.8 TB/s 显存带宽**。
+- 每 VM **8 张 H200**。
+- 每 GPU **400 Gbps InfiniBand**，每 VM 聚合互连带宽 **3.2 Tbps**，支持 GPUDirect RDMA。
+
+显存带宽与节点间网络带宽是不同指标；聚合 IB 带宽也不是单请求的保证吞吐。
+
+值得评估的负载包括长上下文、高活跃序列数、Decode KV 容量受限，以及希望增加 D batch 同时保持 ITL 的场景。已有 H100 可以继续承担 P，而不是所有节点都升级为 H200。
+
+这是**基于硬件特征的设计候选，不是本文已验证的 Azure 公开性能案例**。是否更划算，要与相同 H100+H200 硬件、合理容量感知路由的混部方案比较，不能只对比全 H100 或全 H200 配置。
+
+来源：[ND H200 v5 官方规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nd-h200-v5-series)。
+
+### 15.4 组合 C：NC H100 → NC A100，优先用于功能验证
+
+如果目标是先验证异构 connector、KV 格式、请求路由、取消和错误恢复，可以从单卡节点组合开始：
+
+```text
+Standard_NC40ads_H100_v5          Standard_NC24ads_A100_v4
+1 × H100 NVL 94GB         ──→    1 × A100 PCIe 80GB
+```
+
+选择两侧都能容纳的模型、精度和上下文。需要更大容量时，可评估表中的两卡级配置，但必须检查实际 GPU 拓扑和 TP 开销。
+
+**网络规格不能按 ND 的专用 InfiniBand 估算：**
+
+| SKU | 官方普通网络带宽上限 |
+|---|---:|
+| `Standard_NC40ads_H100_v5` | 40 Gbps |
+| `Standard_NC24ads_A100_v4` | 20 Gbps |
+| `Standard_NC80adis_H100_v5` | 80 Gbps |
+| `Standard_NC48ads_A100_v4` | 40 Gbps |
+
+这些是 **VM 级、跨 NIC 聚合的带宽上限**，不是每 NIC 的带宽，不是保证吞吐，也不是 ND 的专用 IB 规格。单卡组合会受 A100 侧 20 Gbps 等因素限制；H100 侧网卡更快不会消除慢端限制。
+
+因此，这类组合更适合小模型、小 KV 或低请求率的功能/性能验证，**不宜直接用来证明大模型长输入场景下的 RDMA P/D 性能优势**。若要研究普通网络下的收益边界，则应明确网络条件，并按第 12 节重新估算。
+
+NC A100 官方页在本次核对时注明，新增 NC 系列容量目前投向 NCads H100 v5。该说明不等于所有现有 A100 容量立即不可用，但不能假定目标区域能随时新增分配；需查询具体区域、订阅和容量状态。
+
+来源：[NC H100 v5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ncadsh100v5-series)、[NC A100 v4](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series)。
+
+### 15.5 AKS 部署：调度成功不等于 RDMA 互通
+
+候选部署可能是：
+
+```text
+AKS
+├── P 节点池：H100 SKU
+└── D 节点池：A100 或 H200 SKU
+```
+
+节点标签、亲和性、taint/toleration 解决的是 Pod 分配问题，不会自动建立高速互连。Azure ND 规格页描述同一 VMSS 内的 IB 自动配置；**不能据此推断不同 SKU、不同 VMSS 的 AKS 节点池之间也具有该路径**，也不能未经验证反向断言所有此类组合都不支持。
+
+选型应先通过以下检查：
+
+| 检查项 | 必须确认的内容 |
+|---|---|
+| 部署支持 | 目标 SKU 是否支持所选 AKS 节点池配置、区域和可用区；VM SKU 存在不等于 AKS 已支持该组合 |
+| 异构 IB 支持 | 目标 SKU 与部署边界下是否支持实际 RDMA 互通；必要时向 Azure 确认支持范围 |
+| Pod 数据路径 | RDMA 设备是否暴露，驱动/运行时是否兼容，KV connector 是否真正使用 GPU Direct |
+| 实际网络性能 | GPU→GPU buffer / KV 传输吞吐、P95/P99 交接延迟及并发争用，而不只是 Pod IP `iperf` |
+| SKU 容量与价格 | 订阅配额、目标区域可分配容量、容量预留和实际计费 |
+| 模型与阶段容量 | 两侧能否容纳模型和 KV、量化/TP 配置是否兼容，D 是否成为瓶颈 |
+
+如果目标异构 IB 路径不可用，只能走普通 VNet，就不能继续套用 200/400G RDMA 假设。应重新计算 KV 交接成本，必要时选择不同拓扑或保留容量感知的异构混部。
+
+### 15.6 选型建议与结论
+
+| 目标 | 优先评估的组合 | 首要验证 |
+|---|---|---|
+| Splitwise 式新旧 GPU 复用 | ND H100 + NDm A100 80GB | 异构 IB 互通、A100 Decode 容量、实际成本 |
+| 长上下文、高并发 Decode | ND H100 + ND H200 | KV 容量、ITL/goodput、网络与价格 |
+| 先把异构功能跑通 | NC H100 + NC A100 | 模型/connector 兼容、普通网络交接开销 |
+
+所有性能比较都应固定实际硬件集合，并将合理调优、容量感知路由的异构混部作为对照。对于固定两节点，尤其需要确认 1P:1D 是否匹配请求分布；不能直接套用多节点配比优化的论文收益。
+
+**Azure 选型的第一道门槛不是 GPU 名称怎么搭配，而是这两个具体 SKU 在目标部署中能否获得满足 KV 交接要求的数据路径。确认这一点后，再以同硬件、同 SLO 下的 goodput 和成本判断是否采用异构 P/D。**
+
+---
+
+## 16. 参考资料
 
 1. [原始测试博客：Topology as an End-to-End Contract](https://llm-d.ai/blog/topology-as-an-end-to-end-contract)。测试配置、负载、传输和拓扑优化结果来自此文。
 2. [llm-d P/D guide（固定提交）](https://github.com/llm-d/llm-d/blob/2a8f75d38623e370922a0008e56b067d906c291a/guides/pd-disaggregation/README.md)。包含默认 1P TP1 + 1D TP4、部署流程与 connector 说明。
@@ -1285,3 +1424,9 @@ Splitwise 还研究了 **Splitwise-HHcap**：
 
 20. [Azure ND-H100-v5 官方规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndh100v5-series)。每 GPU 400 Gbps InfiniBand、每 VM 3.2 Tbps、GPUDirect RDMA，以及独立的普通 VM 网络规格。
 21. [NVIDIA Inference Xfer Library（NIXL）](https://github.com/ai-dynamo/nixl)。GPU 数据传输后端、UCX 及 NIXLBench / KVBench 文档入口。
+
+22. [Azure NDm A100 v4（80GB）](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndma100v4-series)。`Standard_ND96amsr_A100_v4` 的 GPU 与 VM 规格。
+23. [Azure ND A100 v4（40GB）](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndasra100v4-series)。`Standard_ND96asr_v4`，注意与 80GB 型号区别。
+24. [Azure ND H200 v5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nd-h200-v5-series)。`Standard_ND96isr_H200_v5` 的 8×H200、显存及 IB 规格。
+25. [Azure NC H100 v5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ncadsh100v5-series)。H100 NVL 单卡/双卡配置与普通网络带宽上限。
+26. [Azure NC A100 v4](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series)。A100 PCIe 配置、普通网络带宽及新增容量说明。
