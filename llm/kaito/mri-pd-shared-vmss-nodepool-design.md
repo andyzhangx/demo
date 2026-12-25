@@ -235,7 +235,7 @@ Cluster Autoscaler 没有该工作负载的扩容触发信号
 | --- | --- |
 | 同一 VMSS node pool，使用上述 ND H100/H200 SKU，且 `singlePlacementGroup=true` | 具备文档要求的节点间 IB 基础设施条件；仍需验证驱动、设备分配及实际通信 |
 | 同一 VMSS，但 `singlePlacementGroup=false` | 不满足上述官方要求，不能据此保证 IB 可用 |
-| 不同 node pool / 不同 VMSS | 不能从上述文档推导出跨 VMSS 的 IB 互通保证 |
+| 不同 node pool / 不同 VMSS | 标准部署中以 VMSS 为 IB 隔离边界，不能通过普通配置跨池使用 IB；H100 跨池 Ethernet 预算见 8.3 节 |
 | 只知道 GPU 是 H100/H200，未确认具体 VM SKU | 信息不足；不能把该系列结论套用到所有使用相同 GPU 的 VM |
 
 [AKS 维护者在 2022-04-13 的公开说明](https://github.com/Azure/AKS/issues/2725#issuecomment-1098191709)表示：`SPG is now on automatically on for infiniband-capable SKUs`。这是 AKS 会为 IB-capable SKU 自动开启 SPG 的历史证据，**不是本次对某个 H100/H200 节点池的实时检查，也不是对任意新 SKU/配置的无条件保证**。创建和扩容后应检查实际 VMSS 属性；不要直接修改 AKS 管理的 VMSS 来强行开启 SPG。
@@ -267,7 +267,57 @@ Cluster Autoscaler 没有该工作负载的扩容触发信号
 
 对本方案进行 P/D 带宽预算时，可以用每 GPU 400 Gbit/s、每 8-GPU 节点聚合 3.2 Tbit/s 作为硬件规格基线；**最终容量规划必须使用实测的 KV-transfer goodput、延迟和并发争用结果**。
 
-### 8.3 从“节点支持 IB”到“Pod 实际使用 RDMA”
+### 8.3 两个独立 H100 node pool：IB 隔离与跨池 Ethernet 带宽
+
+**如果两个 AKS VMSS node pool 都使用 `Standard_ND96isr_H100_v5`，但实际对应两个不同 VMSS，普通部署方式下不支持两池之间的 InfiniBand 通信。跨池应按普通 Ethernet/TCP 路径规划。** 同一池内的节点仍可在满足 8.1 节条件后使用 IB。
+
+[Azure InfiniBand cluster configuration options](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/high-performance-compute/setup-infiniband#cluster-configuration-options)明确说明：
+
+> Also, VMSS serves as the isolation boundary between workloads within the same cluster, ensuring that instances in different VMSSs remain isolated from each other to guarantee security.
+
+```text
+Pool-P / VMSS-P                     Pool-D / VMSS-D
+├── H100 node P1                    ├── H100 node D1
+└── H100 node P2                    └── H100 node D2
+
+P1 <-> P2：池内 IB，需满足 SPG、驱动和设备配置等条件
+D1 <-> D2：池内 IB，需满足 SPG、驱动和设备配置等条件
+P1 <-> D1：跨 VMSS，按 Ethernet/TCP 规划，不使用池内 IB 带宽预算
+```
+
+同一个 AKS cluster、VNet、subnet、可用区，或两个 VMSS 各自设置 `singlePlacementGroup=true`，都不会把它们合并成一个 IB 通信域。普通 VNet 的互通与 IB fabric 的互通是两回事。
+
+#### H100 普通网络规格：80 Gbit/s / VM
+
+[ND H100 v5 官方规格的 Network 表](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndh100v5-series#tab/sizenetwork)列出了以下参数：
+
+| 项目 | `Standard_ND96isr_H100_v5` |
+| --- | --- |
+| 最大普通网络 NIC 数量 | 8 |
+| 普通网络带宽规格 | **80,000 Mbps = 80 Gbit/s / VM** |
+| 理论字节速率 | **10 GB/s / VM**，十进制换算，未扣除开销 |
+| 对比：同 VMSS 内 IB 聚合规格 | **3.2 Tbit/s = 400 GB/s / VM** |
+
+必须按 [Azure VM network throughput 的限制语义](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-machine-network-throughput)理解这张表：
+
+- **80 Gbit/s 是一台 VM 所有普通网络 NIC、所有目的地的聚合出站带宽预算**，不是每 NIC、每 GPU 或每对节点各自拥有 80 Gbit/s。8 个 NIC 不代表可以得到 `8 × 80 Gbit/s`。
+- 例如 P1 同时向 D1、D2 发送时，两路流量加上 P1 的其他普通网络出站流量，共享 P1 的预算。Azure 文档不直接按同样方式限制入站，但接收端 CPU、网络路径和应用处理能力仍可能成为瓶颈。
+- **10 GB/s 是规格换算，不是 Pod 或单条 TCP 连接的实际吞吐保证。** 单流性能、并发连接、CNI/封装、协议开销、CPU、路由及其他业务流量都会影响结果。Accelerated Networking 可帮助接近规格，但不提高 VM 的带宽上限。
+- **整个池不是被统一限制在 80 Gbit/s。** 多个发送节点可以并行贡献各自的出站预算，但不能提高某一台节点的上限，也不能把各节点规格简单相加后视为已保证的跨池应用吞吐。
+- Azure 对这里的 RDMA-capable VM 说明 RDMA 通过 IB 网络提供，而不是普通 Ethernet；不能假定跨池 Ethernet 路径自动提供与 IB 相同的 GPUDirect RDMA 能力。
+
+#### 对 P/D KV-cache 传输的影响
+
+| P/D 部署 | 跨节点通信的规格预算基线 |
+| --- | --- |
+| 同一 H100 VMSS 池，实际启用 IB/RDMA | 每 GPU 400 Gbit/s；每 VM 聚合 3.2 Tbit/s |
+| 两个独立 H100 VMSS 池 | 普通网络每 VM 聚合出站 **80 Gbit/s** |
+
+整机规格数字 `3,200 / 80 = 40`，但 **40 倍只是两个聚合带宽规格之比，不是 P/D 应用吞吐、延迟或成本收益的实测结论**。单 GPU/单连接传输不能直接套用整机 3.2 Tbit/s，应用也不一定能充分利用所有 IB 连接。
+
+因此，如果拆池只是为了逻辑上区分 Prefill 与 Decode，同时又希望 KV-cache 传输使用 IB，推荐仍采用 **一个物理 VMSS node pool，通过节点标签和硬调度约束划分 P/D 逻辑角色**。如果选择两个物理池，则应按 80 Gbit/s/发送 VM 的普通网络预算重新评估 KV 大小、并发传输和瓶颈，并实测跨池 TCP 与实际 KV-transfer goodput；本文未执行这些性能测试。
+
+### 8.4 从“节点支持 IB”到“Pod 实际使用 RDMA”
 
 创建成功的 node pool 只是第一步，至少还要验证：
 
@@ -278,7 +328,7 @@ Cluster Autoscaler 没有该工作负载的扩容触发信号
 
 新增节点、节点替换、升级和扩容之后都应重新检查，不能仅凭首批节点测试成功就假定后续节点满足相同条件。
 
-### 8.4 最低验收清单与只读检查
+### 8.5 最低验收清单与只读检查
 
 相关背景见 [P/D 拓扑与性能文档第 15 节](../pd-disaggregation/pd-topology-and-performance-benchmarks.md)。
 
