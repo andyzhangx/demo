@@ -214,18 +214,79 @@ Cluster Autoscaler 没有该工作负载的扩容触发信号
 
 **建议第一版只做单个显式选择的 MRI、一个固定 H100 池、scale-up-only 和受控清理。验证归属、幂等和容量计算后，再增加自动缩容、多 MRI 共享和在线迁移。**
 
-## 8. InfiniBand 约束与验收
+## 8. InfiniBand 支持、性能参数与验收
 
-该设计的动机之一是：Azure 标准 VMSS 部署中，VMSS 是 IB 隔离边界。两个池即使用相同 H100 SKU，也不能仅凭普通 AKS 网络配置让它们跨 VMSS 获得 IB 互通。
+### 8.1 AKS VMSS node pool 创建 H100/H200 节点时是否支持 IB？
 
-但 **同一个 node pool/VMSS 只是部署前提之一，不代表 IB 已经可用**。还需核实 SKU/区域支持、VMSS placement、驱动、GPU/NIC 分配、实际 fabric 连通和所选 KV transport。不要把 managed DRANET 或 `hostNetwork` 当作跨 VMSS 组网开关。
+**支持具备 InfiniBand 能力的具体 SKU，但不能仅凭“H100/H200 GPU”这个名称判断，也不能把 VM 的 IB 能力等同于 Pod 已经能使用 RDMA。** 本节明确讨论：
 
-详见 [P/D 拓扑与性能文档第 15 节](../pd-disaggregation/pd-topology-and-performance-benchmarks.md) 和 [Azure InfiniBand cluster configuration options](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/high-performance-compute/setup-infiniband#cluster-configuration-options)。
+- H100：`Standard_ND96isr_H100_v5`。
+- H200：`Standard_ND96isr_H200_v5`。
+
+[ND H100 v5 官方规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/ndh100v5-series)和 [ND H200 v5 官方规格](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nd-h200-v5-series)均明确说明：每个 GPU 有专用的 400 Gbps InfiniBand 连接；同一个 VMSS 内的 VM 之间自动配置这些连接，并支持 GPUDirect RDMA。
+
+同时，[Azure InfiniBand cluster configuration options](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/high-performance-compute/setup-infiniband#cluster-configuration-options)对 VMSS 明确要求：
+
+> In a virtual machine scale set, ensure that you limit the deployment to a single placement group for InfiniBand communication within the scale set.
+
+即需要 `singlePlacementGroup=true`。这是 VMSS 层面的 placement 条件，不是 Kubernetes Pod affinity 或普通网络配置。
+
+| 部署情况 | 判断 |
+| --- | --- |
+| 同一 VMSS node pool，使用上述 ND H100/H200 SKU，且 `singlePlacementGroup=true` | 具备文档要求的节点间 IB 基础设施条件；仍需验证驱动、设备分配及实际通信 |
+| 同一 VMSS，但 `singlePlacementGroup=false` | 不满足上述官方要求，不能据此保证 IB 可用 |
+| 不同 node pool / 不同 VMSS | 不能从上述文档推导出跨 VMSS 的 IB 互通保证 |
+| 只知道 GPU 是 H100/H200，未确认具体 VM SKU | 信息不足；不能把该系列结论套用到所有使用相同 GPU 的 VM |
+
+[AKS 维护者在 2022-04-13 的公开说明](https://github.com/Azure/AKS/issues/2725#issuecomment-1098191709)表示：`SPG is now on automatically on for infiniband-capable SKUs`。这是 AKS 会为 IB-capable SKU 自动开启 SPG 的历史证据，**不是本次对某个 H100/H200 节点池的实时检查，也不是对任意新 SKU/配置的无条件保证**。创建和扩容后应检查实际 VMSS 属性；不要直接修改 AKS 管理的 VMSS 来强行开启 SPG。
+
+该设计采用一个共享的同构 H100 池，或一个共享的同构 H200 池，再用调度约束划分 P/D 逻辑角色；并不假设可以在同一个普通 VMSS 池里混用 H100 与 H200。两个独立池即使使用相同 SKU，也不能仅凭普通 AKS 网络配置、managed DRANET 或 `hostNetwork` 获得跨 VMSS 的 IB 保证。区域容量、配额和受支持的 SPG/节点池规模上限仍需单独确认，不能从 SKU 页面“扩展到数千 GPU”的描述推导出单个 AKS 池可无限扩容。
+
+### 8.2 H100 与 H200 的 InfiniBand 性能参数
+
+以下是上述两个 **ND 系列 SKU 的官方链路规格**，不是本文测得的应用吞吐。
+
+| 参数 | ND H100 v5 | ND H200 v5 |
+| --- | --- | --- |
+| VM SKU | `Standard_ND96isr_H100_v5` | `Standard_ND96isr_H200_v5` |
+| 每 VM GPU 数量 | 8 × NVIDIA H100 | 8 × NVIDIA H200 |
+| IB 网络/适配器 | NVIDIA Quantum-2 / ConnectX-7（CX7） | NVIDIA Quantum-2 / ConnectX-7（CX7） |
+| 每 GPU 专用 IB 连接 | **400 Gbit/s** | **400 Gbit/s** |
+| 每 VM IB 带宽合计 | **3.2 Tbit/s** | **3.2 Tbit/s** |
+| 每连接理论字节速率 | **50 GB/s** | **50 GB/s** |
+| 每 VM 理论聚合字节速率 | **400 GB/s** | **400 GB/s** |
+| GPUDirect RDMA | 支持 | 支持 |
+
+理解这些数字时必须区分：
+
+- `3.2 Tbit/s = 8 × 400 Gbit/s`，是整台 VM 多条连接的聚合规格，**不是单 GPU、单连接就能达到 400 GB/s**。GB/s 使用十进制单位，由 bit/s 除以 8 换算，未扣除协议和软件开销。
+- H200 的计算和显存优势不表示该 SKU 的节点间 IB 比 H100 更快：这里两者都是 **3.2 Tbit/s/VM**。
+- [Azure IB 网络说明](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/high-performance-compute/setup-infiniband)描述的是 non-blocking、full fat-tree、bisectionally symmetric 网络；上述页面没有给出可以直接承诺的固定端到端延迟数字。
+- **NVLink 是节点内部 GPU 间互联，不是节点间 IB。** 例如 H200 页面中的 900 GB/s NVLink，不能作为跨节点网络带宽使用。
+- IB 是独立于普通 Azure Ethernet 的 RDMA 网络；普通 Pod TCP 通信不会因 VM 配有 IB 而自动获得上述带宽。NCCL、KV-cache transfer 或其他应用的吞吐取决于消息大小、通信模式、多连接利用率、GPU/NIC 拓扑、驱动和 transport 实现。
+
+对本方案进行 P/D 带宽预算时，可以用每 GPU 400 Gbit/s、每 8-GPU 节点聚合 3.2 Tbit/s 作为硬件规格基线；**最终容量规划必须使用实测的 KV-transfer goodput、延迟和并发争用结果**。
+
+### 8.3 从“节点支持 IB”到“Pod 实际使用 RDMA”
+
+创建成功的 node pool 只是第一步，至少还要验证：
+
+1. **节点驱动**：GPU 驱动及兼容的 IB/RDMA 驱动就绪。Azure 的 [Enable InfiniBand 文档](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/enable-infiniband)明确要求合适的驱动；不能把 AKS 安装 GPU 驱动等同于完整的 RDMA 软件栈已就绪，也不应照搬普通 VM 的扩展安装命令去修改 AKS 管理资源。
+2. **设备暴露与分配**：Pod 按所选设备插件/网络方案获得 RDMA 设备，容器可访问必要的 `/dev/infiniband` 设备。仅申请 `nvidia.com/gpu` 不能证明已获得 RDMA 能力。
+3. **应用通信路径**：NCCL、UCX 或推理传输组件实际使用 IB/GPUDirect RDMA，而非回退到 Ethernet Socket/TCP；设备存在并不等于应用使用了它。
+4. **分层验证**：检查 `rdma link` / `ibstat` 的设备与端口状态，再用 perftest 验证链路、NCCL tests 验证 GPU 通信，最终以实际 P/D KV 传输验证该应用路径。单独通过其中一项不能替代其他层的验收。
+
+新增节点、节点替换、升级和扩容之后都应重新检查，不能仅凭首批节点测试成功就假定后续节点满足相同条件。
+
+### 8.4 最低验收清单与只读检查
+
+相关背景见 [P/D 拓扑与性能文档第 15 节](../pd-disaggregation/pd-topology-and-performance-benchmarks.md)。
 
 最低验收清单：
 
 - [ ] P/D 各新增一个 Workspace，只扩容同一个目标 agent pool，不产生新的独立 GPU pool。
 - [ ] 所有目标 GPU 节点的实际 `spec.providerID` 指向同一个预期 VMSS；不只检查 node pool 标签。
+- [ ] 确认实际 VM SKU 为预期的 IB-capable 型号，并检查该 VMSS 的 `singlePlacementGroup=true`；记录区域、配额和规模限制。
 - [ ] 多个并发扩容请求、controller 重启和 Azure 长操作重试不会重复申请容量。
 - [ ] 一侧缩容或删除不会破坏另一侧正在运行的工作负载；清理不会删除未授权采用的用户资源。
 - [ ] 池为空、容量不足、节点替换和升级时，都能报告准确状态并按设计恢复。
@@ -241,6 +302,15 @@ kubectl get nodes \
   -o custom-columns='NAME:.metadata.name,SKU:.metadata.labels.node\.kubernetes\.io/instance-type,PROVIDER:.spec.providerID'
 
 kubectl get pods -A -o wide
+
+# 从目标节点的 providerID 确认 subscription、node resource group 和 VMSS 名称。
+# 下面只读查询实际 placement 属性，不直接修改 AKS 管理的 VMSS。
+az vmss show \
+  --subscription "<subscription-id>" \
+  --resource-group "<aks-node-resource-group>" \
+  --name "<actual-vmss-name>" \
+  --query '{name:name,sku:sku.name,orchestrationMode:orchestrationMode,singlePlacementGroup:singlePlacementGroup}' \
+  -o json
 ```
 
 **最终建议：先完成“BYO + 共享池容量控制器 + MRI selector 透传”，把工作负载管理与 AKS 节点池容量管理分开；再以真实扩容、删除和 RDMA 测试证明它，而不是把同名 selector 当作共享 VMSS 或 IB 连通的证据。**
